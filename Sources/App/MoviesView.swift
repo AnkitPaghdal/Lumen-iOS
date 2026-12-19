@@ -11,7 +11,7 @@ struct MoviesView: View {
 
     var body: some View {
         NavigationStack {
-            CategoryList(loader: cats, icon: "film") { await reload($0) }
+            CategoryList(loader: cats, icon: "film", movies: true) { await reload($0) }
                 .navigationTitle("Movies")
                 .navigationDestination(for: MediaCategory.self) { MovieGrid(category: $0) }
                 .navigationDestination(for: VodItem.self) { MovieDetailView(item: $0) }
@@ -27,21 +27,24 @@ struct MoviesView: View {
 struct CategoryList: View {
     @ObservedObject var loader: Loader<[MediaCategory]>
     let icon: String
+    let movies: Bool
     let load: (Bool) async -> Void
+    @EnvironmentObject var session: Session
+    @StateObject var search = TitleSearch()
     @State var query = ""
 
     var body: some View {
         Group {
-            if let cats = loader.value {
-                let filtered = query.isEmpty ? cats : cats.filter { $0.name.localizedCaseInsensitiveContains(query) }
-                List(filtered) { c in
+            if query.trimmingCharacters(in: .whitespaces).count >= 2 {
+                TitleSearchResults(search: search, showMovies: movies, showSeries: !movies)
+            } else if let cats = loader.value {
+                List(cats) { c in
                     NavigationLink(value: c) {
                         Label(c.name, systemImage: c.id == "__all" ? "square.grid.2x2" : icon)
                     }
                     .listRowBackground(Color.clear)
                 }
                 .listStyle(.plain)
-                .searchable(text: $query, prompt: "Search categories")
             } else if let err = loader.error {
                 ErrorStateView(message: err) { Task { await load(true) } }
             } else {
@@ -49,6 +52,9 @@ struct CategoryList: View {
             }
         }
         .background(Theme.bg.ignoresSafeArea())
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: movies ? "Search all movies" : "Search all series")
+        .onChange(of: query) { search.run($0, provider: session.provider, movies: movies, series: !movies) }
         .task { await load(false) }
         .refreshable { await load(true) }
     }
@@ -208,7 +214,7 @@ struct SeriesView: View {
 
     var body: some View {
         NavigationStack {
-            CategoryList(loader: cats, icon: "rectangle.stack") { await reload($0) }
+            CategoryList(loader: cats, icon: "rectangle.stack", movies: false) { await reload($0) }
                 .navigationTitle("Series")
                 .navigationDestination(for: MediaCategory.self) { SeriesGrid(category: $0) }
                 .navigationDestination(for: SeriesItem.self) { SeriesDetailView(series: $0) }

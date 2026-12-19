@@ -49,6 +49,7 @@ struct LiveView: View {
             .navigationTitle("Live TV")
             .searchable(text: $query, prompt: "Search categories or channels")
             .navigationDestination(for: LiveRoute.self) { ChannelListView(route: $0) }
+            .onChange(of: query) { q in if q.count >= 2 { Task { await loadAllChannelsForSearch() } } }
             .task { await load(false) }
             .refreshable { await load(true) }
         }
@@ -130,7 +131,16 @@ struct LiveView: View {
     private func load(_ force: Bool) async {
         guard let prov = session.provider else { return }
         await cats.load(cache: session.cacheKey("live-cats"), force: force) { try await prov.liveCategories() }
-        await chans.load(cache: session.cacheKey("live-chans"), force: force) { try await prov.liveChannels(category: nil) }
+        // All channels are only needed for counts and channel search; use the saved copy if there is one
+        // instead of downloading every channel up front (slow on big Stalker portals).
+        if chans.value == nil, let key = session.cacheKey("live-chans") {
+            chans.value = Disk.load("cache-\(key).json", as: [LiveChannel].self)
+        }
+    }
+
+    private func loadAllChannelsForSearch() async {
+        guard chans.value == nil, let prov = session.provider else { return }
+        await chans.load(cache: session.cacheKey("live-chans")) { try await prov.liveChannels(category: nil) }
     }
 }
 
@@ -201,16 +211,29 @@ struct ChannelListView: View {
         .searchable(text: $query, prompt: "Search \(route.title)")
         .task { await load(false) }
         .onDisappear { if !fullscreen { holder.stop() } }
-        .fullScreenCover(isPresented: $fullscreen, onDismiss: { holder.model?.engineVersion += 1 }) {
-            if let m = holder.model {
-                PlayerScreen(model: m) { fullscreen = false }
+        // Full screen grows out of the preview in place, instead of sliding up as a new screen.
+        .overlay {
+            if fullscreen, let m = holder.model {
+                PlayerScreen(model: m) { setFullscreen(false) }
+                    .ignoresSafeArea()
+                    .transition(.asymmetric(insertion: .scale(scale: 0.35, anchor: .top).combined(with: .opacity),
+                                            removal: .scale(scale: 0.35, anchor: .top).combined(with: .opacity)))
+                    .zIndex(1)
             }
         }
+        .toolbar(fullscreen ? .hidden : .visible, for: .navigationBar)
+        .toolbar(fullscreen ? .hidden : .visible, for: .tabBar)
+        .statusBarHidden(fullscreen)
+    }
+
+    private func setFullscreen(_ on: Bool) {
+        withAnimation(.easeInOut(duration: 0.28)) { fullscreen = on }
+        if !on { holder.model?.engineVersion += 1 }
     }
 
     @ViewBuilder private var preview: some View {
         if let m = holder.model {
-            PreviewPanel(model: m, isFullscreen: fullscreen) { fullscreen = true }
+            PreviewPanel(model: m, isFullscreen: fullscreen) { setFullscreen(true) }
         }
     }
 
@@ -254,8 +277,10 @@ struct ChannelListView: View {
     }
 
     private func tap(_ i: Int) {
+        if items.count != channels.count { items = channels.map { session.item(live: $0) } }
+        guard i < items.count else { return }
         if holder.playingIndex == i, holder.model != nil {
-            fullscreen = true
+            setFullscreen(true)
         } else {
             holder.play(items, at: i, session: session, progress: progress)
         }
@@ -274,7 +299,7 @@ struct ChannelListView: View {
         }
         if id == "__fav" {
             loader.value = favorites.channels[pid] ?? []
-        } else {
+        } else if id == "__all" || id.hasPrefix("__search:") {
             let file = session.cacheKey("live-chans").map { "cache-\($0).json" }
             if loader.value == nil, let file, let cached = Disk.load(file, as: [LiveChannel].self) {
                 loader.value = pick(cached)
@@ -286,6 +311,11 @@ struct ChannelListView: View {
                 loader.value = pick(fresh)
             } catch {
                 if loader.value == nil { loader.error = error.localizedDescription }
+            }
+        } else {
+            // Just this category: quick even on big portals, and saved for next time.
+            await loader.load(cache: session.cacheKey("live-cat-\(id)"), force: force) {
+                try await prov.liveChannels(category: id)
             }
         }
         items = channels.map { session.item(live: $0) }
@@ -371,9 +401,7 @@ struct PreviewPanel: View {
                         Button("Try again") { model.retry() }.buttonStyle(.borderedProminent).controlSize(.small)
                     }
                 default:
-                    if model.buffering || model.phase == .resolving || model.phase == .loading {
-                        ProgressView().tint(.white).scaleEffect(1.2)
-                    }
+                    EmptyView()
                 }
                 VStack {
                     HStack {
