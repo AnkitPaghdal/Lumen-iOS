@@ -43,6 +43,12 @@ final class PlayerModel: ObservableObject {
     private var lastAdvance = Date()
     private var started = false
     private var reconnects = 0
+    /// Fresh links asked for after playback failed (Stalker: a new link per retry).
+    private var linkRetries = 0
+    /// While a seek is in flight the bar shows the target, not the engine's old clock.
+    private var seekTarget: Double?
+    private var seekDeadline = Date.distantPast
+    private var seekDebounce: Task<Void, Never>?
     private var timer: Timer?
     private var startOver: Bool
     private weak var session: Session?
@@ -93,6 +99,9 @@ final class PlayerModel: ObservableObject {
         userPaused = false
         buffering = false
         reconnects = 0
+        linkRetries = 0
+        seekTarget = nil
+        seekDebounce?.cancel()
         liveDelay = 0
         pauseStarted = nil
         recorded = false
@@ -107,10 +116,7 @@ final class PlayerModel: ObservableObject {
                 let (url, fallback) = try await it.resolve()
                 guard it === self.item else { return }
                 let pref = PlayerEnginePref(rawValue: UserDefaults.standard.string(forKey: "playerEngine") ?? "") ?? .auto
-                let list = Self.attemptOrder(url: url, fallback: fallback, live: it.type == .live, pref: pref)
-                // de-duplicate
-                var seen = Set<String>()
-                attempts = list.filter { seen.insert("\($0.0.absoluteString)|\($0.1.rawValue)").inserted }
+                attempts = Self.attemptOrder(url: url, fallback: fallback, live: it.type == .live, pref: pref)
                 attemptIndex = 0
                 startAttempt()
             } catch {
@@ -142,6 +148,10 @@ final class PlayerModel: ObservableObject {
             if live {
                 list += urls.sorted { isHLS($0) && !isHLS($1) }.map { ($0, .apple) }
                 if vlc { list += urls.sorted { !isHLS($0) && isHLS($1) }.map { ($0, .vlc) } }
+            } else if isHLS(url) {
+                // HLS (Stalker VOD links): Apple's player first, VLC as the fallback.
+                list += urls.map { ($0, .apple) }
+                if vlc { list += urls.map { ($0, .vlc) } }
             } else {
                 if vlc { list += urls.map { ($0, .vlc) } }
                 list += urls.map { ($0, .apple) }
@@ -190,10 +200,33 @@ final class PlayerModel: ObservableObject {
             attemptIndex += 1
             showToast("Trying another way to play…")
             startAttempt()
-        } else {
-            engine?.stop()
-            phase = .failed(message)
+            return
         }
+        // Every engine tried: ask the portal for a fresh link (Stalker links expire or get cut off).
+        let it = item
+        if !isLive, let retry = it.retryLink, linkRetries < 6 {
+            linkRetries += 1
+            let n = linkRetries
+            engine?.stop()
+            phase = .resolving
+            showToast("Getting a new link…")
+            Task {
+                let url = try? await retry(n)
+                guard it === self.item else { return }
+                if let url {
+                    let pref = PlayerEnginePref(rawValue: UserDefaults.standard.string(forKey: "playerEngine") ?? "") ?? .auto
+                    self.attempts = Self.attemptOrder(url: url, fallback: nil, live: false, pref: pref)
+                    self.attemptIndex = 0
+                    if self.pendingSeek == nil, self.time > 5 { self.pendingSeek = self.time }
+                    self.startAttempt()
+                } else {
+                    self.phase = .failed(message)
+                }
+            }
+            return
+        }
+        engine?.stop()
+        phase = .failed(message)
     }
 
     func retry() { open(index) }
@@ -212,7 +245,8 @@ final class PlayerModel: ObservableObject {
             failCurrent(f); return
         }
         let t = e.currentTime
-        if !scrubbing { time = t }
+        if let target = seekTarget, abs(t - target) < 2 || Date() > seekDeadline { seekTarget = nil }
+        if !scrubbing && seekTarget == nil { time = t }
         let d = e.duration
         if d > 0 { duration = d }
 
@@ -338,18 +372,37 @@ final class PlayerModel: ObservableObject {
         showToast(t.map { "Subtitles: \($0.name)" } ?? "Subtitles off")
     }
 
+    /// Skip buttons and double taps: repeated presses within ~110 ms are merged into one seek.
     func seek(by delta: Double) {
         if isLive { liveJump(delta); return }
-        guard let e = engine else { return }
+        guard engine != nil else { return }
         let target = min(max(time + delta, 0), duration > 0 ? duration - 1 : time + delta)
-        e.seek(to: target)
-        time = target
+        commitSeek(target, coalesce: true)
     }
 
     func seek(to t: Double) {
         guard !isLive else { return }
-        engine?.seek(to: t)
-        time = t
+        commitSeek(t, coalesce: false)
+    }
+
+    /// The bar moves to the target first, then the engine seeks; the engine's clock is ignored
+    /// until it reaches the target, so the bar never jumps back.
+    private func commitSeek(_ target: Double, coalesce: Bool) {
+        time = target
+        seekTarget = target
+        seekDeadline = Date().addingTimeInterval(4)
+        lastAdvance = Date()
+        seekDebounce?.cancel()
+        if coalesce {
+            seekDebounce = Task {
+                try? await Task.sleep(nanoseconds: 110_000_000)
+                if Task.isCancelled { return }
+                self.seekDeadline = Date().addingTimeInterval(4)
+                self.engine?.seek(to: target)
+            }
+        } else {
+            engine?.seek(to: target)
+        }
     }
 
     func startOverNow() {

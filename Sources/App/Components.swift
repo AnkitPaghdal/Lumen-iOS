@@ -25,7 +25,9 @@ final class ImageLoader: ObservableObject {
         task = Task {
             var req = URLRequest(url: url)
             req.cachePolicy = .returnCacheDataElseLoad
-            guard let (data, _) = try? await URLSession.shared.data(for: req), !Task.isCancelled else { return }
+            // Portal posters (Stalker) need the session cookie, user agent and token.
+            for (k, v) in ImageHeaders.headers(for: url) { req.setValue(v, forHTTPHeaderField: k) }
+            guard let (data, _) = try? await ImageHeaders.session.data(for: req), !Task.isCancelled else { return }
             let img = await Task.detached(priority: .utility) { () -> UIImage? in
                 guard let i = UIImage(data: data) else { return nil }
                 // Downscale big posters so long lists stay smooth.

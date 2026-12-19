@@ -14,13 +14,16 @@ final class PlayItem: Identifiable {
     let episode: Episode?
     let series: SeriesItem?
     let resolve: () async throws -> (URL, URL?)
+    /// A fresh link after playback failed (attempt 1, 2, 3…); nil when nothing is left to try.
+    var retryLink: ((Int) async throws -> URL?)?
 
     init(id: String, title: String, subtitle: String? = nil, artwork: URL? = nil, type: MediaType, progressKey: String,
          channel: LiveChannel? = nil, vod: VodItem? = nil, episode: Episode? = nil, series: SeriesItem? = nil,
+         retryLink: ((Int) async throws -> URL?)? = nil,
          resolve: @escaping () async throws -> (URL, URL?)) {
         self.id = id; self.title = title; self.subtitle = subtitle; self.artwork = artwork; self.type = type
         self.progressKey = progressKey; self.channel = channel; self.vod = vod; self.episode = episode
-        self.series = series; self.resolve = resolve
+        self.series = series; self.retryLink = retryLink; self.resolve = resolve
     }
 }
 
@@ -111,7 +114,8 @@ final class Session: ObservableObject {
     func item(vod v: VodItem) -> PlayItem {
         let prov = provider
         return PlayItem(id: "vod-\(v.id)", title: v.name, subtitle: v.year, artwork: v.poster, type: .movie,
-                        progressKey: progressKey("vod-\(v.id)"), vod: v) {
+                        progressKey: progressKey("vod-\(v.id)"), vod: v,
+                        retryLink: { n in try await prov?.retryLink(vod: v, attempt: n) }) {
             guard let prov else { throw ProviderError.message("Not connected.") }
             return (try await prov.resolve(vod: v), nil)
         }
@@ -121,7 +125,8 @@ final class Session: ObservableObject {
         let prov = provider
         return PlayItem(id: "ep-\(e.id)", title: s.name, subtitle: "S\(e.season) · E\(e.number) — \(e.title)",
                         artwork: e.still ?? s.poster, type: .series,
-                        progressKey: progressKey("ep-\(e.id)"), episode: e, series: s) {
+                        progressKey: progressKey("ep-\(e.id)"), episode: e, series: s,
+                        retryLink: { n in try await prov?.retryLink(episode: e, of: s, attempt: n) }) {
             guard let prov else { throw ProviderError.message("Not connected.") }
             return (try await prov.resolve(episode: e, of: s), nil)
         }
@@ -158,11 +163,17 @@ final class Session: ObservableObject {
     /// and the screens open from memory instead of waiting one by one.
     func prepareLibrary() async {
         guard let prov = provider, let pid = profile?.id.uuidString else { libraryReady = true; return }
-        steps = [LibraryStep(id: "live", title: "Live TV categories"),
-                 LibraryStep(id: "vodcats", title: "Movie categories"),
-                 LibraryStep(id: "seriescats", title: "Series categories"),
-                 LibraryStep(id: "movies", title: "Latest movies"),
-                 LibraryStep(id: "series", title: "Latest series")]
+        let stalker = profile?.kind == .stalker
+        steps = stalker
+            ? [LibraryStep(id: "live", title: "Live TV categories"),
+               LibraryStep(id: "vodcats", title: "VOD categories"),
+               LibraryStep(id: "movies", title: "Latest movies"),
+               LibraryStep(id: "series", title: "Latest series")]
+            : [LibraryStep(id: "live", title: "Live TV categories"),
+               LibraryStep(id: "vodcats", title: "Movie categories"),
+               LibraryStep(id: "seriescats", title: "Series categories"),
+               LibraryStep(id: "movies", title: "Latest movies"),
+               LibraryStep(id: "series", title: "Latest series")]
         func set(_ id: String, _ state: LibraryStep.State) {
             if let i = steps.firstIndex(where: { $0.id == id }) { steps[i].state = state }
         }
@@ -178,10 +189,10 @@ final class Session: ObservableObject {
                 do { let c = try await prov.vodCategories(); Disk.save([all] + c, key("vod-cats")); set("vodcats", c.isEmpty ? .empty : .ok(c.count)) }
                 catch { set("vodcats", .failed(error.localizedDescription)) }
             }
-            group.addTask { @MainActor in
+            if !stalker { group.addTask { @MainActor in
                 do { let c = try await prov.seriesCategories(); Disk.save([all] + c, key("series-cats")); set("seriescats", c.isEmpty ? .empty : .ok(c.count)) }
                 catch { set("seriescats", .failed(error.localizedDescription)) }
-            }
+            } }
             group.addTask { @MainActor in
                 async let m = Result(asyncCatching: { try await prov.vodItems(category: nil) })
                 async let s = Result(asyncCatching: { try await prov.series(category: nil) })
