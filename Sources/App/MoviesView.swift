@@ -20,7 +20,7 @@ struct MoviesView: View {
 
     private func reload(_ force: Bool) async {
         guard let prov = session.provider else { return }
-        await cats.load(force: force) { [allCategory] + (try await prov.vodCategories()) }
+        await cats.load(cache: session.cacheKey("vod-cats"), force: force) { [allCategory] + (try await prov.vodCategories()) }
     }
 }
 
@@ -125,7 +125,7 @@ struct MovieGrid: View {
     private func load(_ force: Bool) async {
         guard let prov = session.provider else { return }
         let cid = category.id == "__all" ? nil : category.id
-        await loader.load(force: force) { try await prov.vodItems(category: cid) }
+        await loader.load(cache: session.cacheKey("vod-\(cid ?? "all")"), force: force) { try await prov.vodItems(category: cid) }
     }
 }
 
@@ -142,8 +142,7 @@ struct MovieDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 ZStack(alignment: .bottomLeading) {
-                    RemoteImage(url: d?.backdrop ?? v.poster) { Theme.card }
-                        .frame(height: 300).frame(maxWidth: .infinity).clipped()
+                    Backdrop(url: d?.backdrop ?? v.poster, height: 300)
                         .overlay(LinearGradient(colors: [.clear, Theme.bg], startPoint: .center, endPoint: .bottom))
                     HStack(alignment: .bottom, spacing: 14) {
                         PosterCard(title: "", url: v.poster, width: 100)
@@ -218,7 +217,7 @@ struct SeriesView: View {
 
     private func reload(_ force: Bool) async {
         guard let prov = session.provider else { return }
-        await cats.load(force: force) { [allCategory] + (try await prov.seriesCategories()) }
+        await cats.load(cache: session.cacheKey("series-cats"), force: force) { [allCategory] + (try await prov.seriesCategories()) }
     }
 }
 
@@ -278,7 +277,7 @@ struct SeriesGrid: View {
     private func load(_ force: Bool) async {
         guard let prov = session.provider else { return }
         let cid = category.id == "__all" ? nil : category.id
-        await loader.load(force: force) { try await prov.series(category: cid) }
+        await loader.load(cache: session.cacheKey("series-\(cid ?? "all")"), force: force) { try await prov.series(category: cid) }
     }
 }
 
@@ -295,8 +294,7 @@ struct SeriesDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 ZStack(alignment: .bottomLeading) {
-                    RemoteImage(url: s.poster) { Theme.card }
-                        .frame(height: 280).frame(maxWidth: .infinity).clipped()
+                    Backdrop(url: s.poster, height: 280)
                         .overlay(LinearGradient(colors: [.clear, Theme.bg], startPoint: .center, endPoint: .bottom))
                     VStack(alignment: .leading, spacing: 6) {
                         Text(s.name).font(.title.bold()).lineLimit(3)

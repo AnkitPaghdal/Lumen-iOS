@@ -22,6 +22,8 @@ final class PlayerModel: ObservableObject {
     @Published var fill = false
     @Published var toast: String?
     @Published var resumedFrom: Double?
+    /// What the user asked for. Pause/play follows this, not the engine's guess.
+    @Published var userPaused = false
 
     let items: [PlayItem]
     private(set) var engine: PlayerEngine?
@@ -30,6 +32,10 @@ final class PlayerModel: ObservableObject {
     private var loadStarted = Date()
     private var pendingSeek: Double?
     private var lastSaved = Date.distantPast
+    private var lastTimeSeen: Double = -1
+    private var lastAdvance = Date()
+    private var started = false
+    private var reconnects = 0
     private var timer: Timer?
     private var startOver: Bool
     private weak var session: Session?
@@ -47,7 +53,10 @@ final class PlayerModel: ObservableObject {
         startOver = request.startOver
     }
 
+    var isRunning: Bool { timer != nil }
+
     func start(session: Session, progress: ProgressStore) {
+        if timer != nil { return }
         self.session = session
         self.progress = progress
         timer?.invalidate()
@@ -74,6 +83,9 @@ final class PlayerModel: ObservableObject {
         phase = .resolving
         time = 0; duration = 0; epg = []; resumedFrom = nil
         pendingSeek = nil
+        userPaused = false
+        buffering = false
+        reconnects = 0
         let it = items[i]
         if !isLive, !startOver, let saved = progress?.position(it.progressKey), saved.position > 20, saved.fraction < 0.95 {
             pendingSeek = saved.position
@@ -84,15 +96,7 @@ final class PlayerModel: ObservableObject {
                 let (url, fallback) = try await it.resolve()
                 guard it === self.item else { return }
                 let pref = PlayerEnginePref(rawValue: UserDefaults.standard.string(forKey: "playerEngine") ?? "") ?? .auto
-                var list: [(URL, EngineKind)] = []
-                let first = EngineFactory.preferred(for: url, pref: pref)
-                list.append((url, first))
-                if let fallback { list.append((fallback, EngineFactory.preferred(for: fallback, pref: pref))) }
-                if VLCAvailability.isAvailable && pref != .apple {
-                    let other: EngineKind = first == .apple ? .vlc : .apple
-                    list.append((url, other))
-                    if let fallback { list.append((fallback, .vlc)) }
-                }
+                let list = Self.attemptOrder(url: url, fallback: fallback, live: it.type == .live, pref: pref)
                 // de-duplicate
                 var seen = Set<String>()
                 attempts = list.filter { seen.insert("\($0.0.absoluteString)|\($0.1.rawValue)").inserted }
@@ -109,6 +113,39 @@ final class PlayerModel: ObservableObject {
                 if it === self.item { self.epg = list }
             }
         }
+    }
+
+    /// Live TV: VLC first (MPEG-TS preferred), Apple player as the fallback.
+    /// Movies/series: the engine that suits the file, then the other one.
+    static func attemptOrder(url: URL, fallback: URL?, live: Bool, pref: PlayerEnginePref) -> [(URL, EngineKind)] {
+        let urls = [url] + (fallback.map { [$0] } ?? [])
+        let isHLS: (URL) -> Bool = { $0.absoluteString.lowercased().contains(".m3u8") }
+        var list: [(URL, EngineKind)] = []
+        let vlc = VLCAvailability.isAvailable
+        switch pref {
+        case .apple:
+            list = urls.map { ($0, .apple) }
+        case .vlc where vlc:
+            list = urls.map { ($0, .vlc) }
+        default:
+            if live {
+                if vlc { list += urls.sorted { !isHLS($0) && isHLS($1) }.map { ($0, .vlc) } }
+                list += urls.sorted { isHLS($0) && !isHLS($1) }.map { ($0, .apple) }
+            } else {
+                for u in urls {
+                    let first = EngineFactory.preferred(for: u, pref: .auto)
+                    list.append((u, first))
+                }
+                if vlc {
+                    for u in urls {
+                        let first = EngineFactory.preferred(for: u, pref: .auto)
+                        list.append((u, first == .apple ? .vlc : .apple))
+                    }
+                }
+            }
+        }
+        var seen = Set<String>()
+        return list.filter { seen.insert("\($0.0.absoluteString)|\($0.1.rawValue)").inserted }
     }
 
     private var headers: [String: String] {
@@ -130,6 +167,9 @@ final class PlayerModel: ObservableObject {
         engine?.load(url, headers: headers)
         if fill { engine?.setFill(true) }
         loadStarted = Date()
+        lastTimeSeen = -1
+        lastAdvance = Date()
+        started = false
         phase = .loading
     }
 
@@ -155,31 +195,49 @@ final class PlayerModel: ObservableObject {
         case .loading, .playing, .paused: break
         default: return
         }
-        if let f = e.failure { failCurrent(f); return }
-        let playing = e.isPlaying
-        buffering = e.isBuffering
-        if !scrubbing { time = e.currentTime }
+        if let f = e.failure {
+            if started && isLive && reconnects < 3 { reconnect(); return }
+            failCurrent(f); return
+        }
+        let t = e.currentTime
+        if !scrubbing { time = t }
         let d = e.duration
         if d > 0 { duration = d }
 
+        // Progress is judged by the clock moving, which works the same for VLC and AVPlayer.
+        if abs(t - lastTimeSeen) > 0.05 {
+            if lastTimeSeen >= 0 || t > 0.3 { started = true }
+            lastTimeSeen = t
+            lastAdvance = Date()
+        }
+        if e.isPlaying && e.kind == .apple { started = true }
+
         if phase == .loading {
-            if playing || e.hasStarted {
-                phase = .playing
+            if started {
+                phase = userPaused ? .paused : .playing
                 if let s = pendingSeek, !isLive {
                     pendingSeek = nil
                     e.seek(to: s)
                     resumedFrom = s
                     showToast("Resumed at \(s.clock)")
                 }
-            } else if Date().timeIntervalSince(loadStarted) > 20 {
+            } else if Date().timeIntervalSince(loadStarted) > (e.kind == .vlc ? 15 : 20) {
                 failCurrent("The stream didn't start. The server may be offline or the format isn't supported.")
                 return
             }
-        } else if phase == .playing || phase == .paused {
-            phase = playing || buffering ? .playing : (phase == .paused ? .paused : .playing)
+        }
+        buffering = !userPaused && (phase == .loading || Date().timeIntervalSince(lastAdvance) > 1.5)
+
+        // A live stream that stalls for a long time gets reconnected.
+        if isLive, phase == .playing, !userPaused, Date().timeIntervalSince(lastAdvance) > 12, reconnects < 3 {
+            reconnect(); return
         }
 
-        if e.ended && !isLive {
+        if e.ended {
+            if isLive {
+                if reconnects < 3 { reconnect() } else { failCurrent("The channel stopped streaming.") }
+                return
+            }
             saveProgress(force: true, finished: true)
             if item.type == .series && canNext && UserDefaults.standard.object(forKey: "autoplayNext") as? Bool ?? true {
                 showToast("Next episode")
@@ -192,14 +250,31 @@ final class PlayerModel: ObservableObject {
         saveProgress(force: false)
     }
 
+    private func reconnect() {
+        reconnects += 1
+        showToast("Reconnecting…")
+        startAttempt()
+    }
+
     // MARK: Controls
 
     func togglePlay() {
         guard let e = engine else { return }
-        if phase == .paused || !e.isPlaying {
-            e.play(); phase = .playing
+        if userPaused {
+            userPaused = false
+            if isLive && Date().timeIntervalSince(lastAdvance) > 30 {
+                // Live paused for a while: jump back to the live edge.
+                startAttempt()
+            } else {
+                e.play()
+                lastAdvance = Date()
+            }
+            if phase == .paused { phase = .playing }
         } else {
-            e.pause(); phase = .paused
+            userPaused = true
+            e.pause()
+            if phase == .playing { phase = .paused }
+            buffering = false
         }
     }
 

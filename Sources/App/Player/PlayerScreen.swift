@@ -5,6 +5,8 @@ import UIKit
 struct EngineSurface: UIViewRepresentable {
     let engineView: UIView?
     let version: Int
+    /// An inactive surface never takes the video view (used by the preview while full screen is open).
+    var active: Bool = true
 
     func makeUIView(context: Context) -> UIView {
         let v = UIView()
@@ -14,7 +16,7 @@ struct EngineSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ container: UIView, context: Context) {
-        guard let ev = engineView else { return }
+        guard active, let ev = engineView else { return }
         if ev.superview !== container {
             container.subviews.filter { $0 !== SystemVolume.shared.volumeView }.forEach { $0.removeFromSuperview() }
             ev.frame = container.bounds
@@ -35,7 +37,9 @@ struct AirPlayButton: UIViewRepresentable {
 }
 
 struct PlayerScreen: View {
-    let request: PlayerRequest
+    /// true when this screen created the model (movies, series); false for the live preview's full screen.
+    let owns: Bool
+    var onClose: (() -> Void)? = nil
     @EnvironmentObject var session: Session
     @EnvironmentObject var progress: ProgressStore
     @StateObject var model: PlayerModel
@@ -52,8 +56,15 @@ struct PlayerScreen: View {
     enum DragMode { case none, seek, brightness, volume }
 
     init(request: PlayerRequest) {
-        self.request = request
+        owns = true
         _model = StateObject(wrappedValue: PlayerModel(request: request))
+    }
+
+    /// Full screen for a player that is already running (Live TV preview).
+    init(model: PlayerModel, onClose: @escaping () -> Void) {
+        owns = false
+        self.onClose = onClose
+        _model = StateObject(wrappedValue: model)
     }
 
     var body: some View {
@@ -112,13 +123,13 @@ struct PlayerScreen: View {
         .preferredColorScheme(.dark)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
-            model.start(session: session, progress: progress)
+            if owns { model.start(session: session, progress: progress) }
             Orientation.apply(.allButUpsideDown, rotateTo: .landscape)
             scheduleHide()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
-            model.shutdown()
+            if owns { model.shutdown() }
             Orientation.apply(.allButUpsideDown, rotateTo: .portrait)
         }
     }
@@ -274,7 +285,7 @@ struct PlayerScreen: View {
                 Button { model.seek(by: -Double(seekStep)); scheduleHide() } label: { Image(systemName: "gobackward.\(seekStep)").font(.title) }
             }
             Button { model.togglePlay(); scheduleHide() } label: {
-                Image(systemName: model.phase == .paused ? "play.fill" : "pause.fill").font(.system(size: 46))
+                Image(systemName: model.userPaused ? "play.fill" : "pause.fill").font(.system(size: 46))
                     .frame(width: 70, height: 70)
             }
             if !model.isLive {
@@ -363,7 +374,7 @@ struct PlayerScreen: View {
     // MARK: Actions
 
     private func close() {
-        session.player = nil
+        if owns { session.player = nil } else { onClose?() }
     }
 
     private func showControls() {

@@ -50,6 +50,9 @@ enum Disk {
         guard let d = try? Data(contentsOf: dir.appendingPathComponent(name)) else { return nil }
         return try? JSONDecoder().decode(T.self, from: d)
     }
+    static func exists(_ name: String) -> Bool {
+        FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path)
+    }
     static func save<T: Encodable>(_ value: T, _ name: String) {
         guard let d = try? JSONEncoder().encode(value) else { return }
         try? d.write(to: dir.appendingPathComponent(name), options: .atomic)
@@ -61,7 +64,19 @@ enum Disk {
 @MainActor
 final class ProfileStore: ObservableObject {
     @Published private(set) var profiles: [Profile] = []
-    @AppStorage("lastProfileId") var lastProfileId: String = ""
+    @AppStorage("lastProfileId") private var savedLastProfileId: String = ""
+    private static var autoConnectOffered = false
+
+    /// The profile to reopen automatically. Handed out only once per launch, so going back
+    /// to the profile list never jumps straight into a profile again.
+    var lastProfileId: String {
+        get {
+            if Self.autoConnectOffered { return "" }
+            Self.autoConnectOffered = true
+            return savedLastProfileId
+        }
+        set { savedLastProfileId = newValue }
+    }
 
     init() { profiles = Disk.load("profiles.json", as: [Profile].self) ?? [] }
 

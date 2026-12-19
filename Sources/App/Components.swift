@@ -64,6 +64,20 @@ struct RemoteImage<Placeholder: View>: View {
 
 // MARK: - Cards
 
+/// A full-width picture of fixed height. The image is laid over a fixed frame so a wide
+/// poster can never push the page wider than the screen.
+struct Backdrop: View {
+    let url: URL?
+    let height: CGFloat
+    var body: some View {
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .overlay(RemoteImage(url: url) { Theme.card })
+            .clipped()
+    }
+}
+
 struct PosterCard: View {
     let title: String
     let url: URL?
