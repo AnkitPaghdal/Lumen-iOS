@@ -84,6 +84,15 @@ struct SettingsView: View {
     @AppStorage("autoplayNext") var autoplayNext = true
     @AppStorage("seekStep") var seekStep = 10
     @State var editing: Profile?
+    @State var switchingId: UUID?
+
+    private func switchTo(_ p: Profile) {
+        switchingId = p.id
+        Task {
+            if await session.connect(p, secret: store.secret(for: p)) { store.lastProfileId = p.id.uuidString }
+            switchingId = nil
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -102,7 +111,19 @@ struct SettingsView: View {
                             LabeledContent("MAC", value: p.mac)
                         }
                         Button("Edit profile") { editing = p }
-                        Button("Switch profile") { session.disconnect() }
+                    }
+                    Section("Switch profile") {
+                        ForEach(store.profiles.filter { $0.id != p.id }) { other in
+                            Button { switchTo(other) } label: {
+                                HStack {
+                                    Text(other.name)
+                                    Spacer()
+                                    Text(other.kind.title).font(.caption).foregroundStyle(.secondary)
+                                    if switchingId == other.id { ProgressView() }
+                                }
+                            }.disabled(switchingId != nil)
+                        }
+                        Button("All profiles…") { session.disconnect() }
                     }
                 }
                 Section {
@@ -117,7 +138,7 @@ struct SettingsView: View {
                     }
                     Toggle("Autoplay next episode", isOn: $autoplayNext)
                 } header: { Text("Playback") } footer: {
-                    Text("Automatic uses Apple's player for HLS and MP4 (AirPlay and picture-in-picture) and the VLC engine for everything else, such as MKV and MPEG-TS. If a stream fails, Lumen tries the other engine.")
+                    Text("Automatic plays Live TV with VLC first and switches to Apple's player if VLC can't open the stream. Movies use Apple's player for HLS and MP4 (AirPlay, picture in picture) and VLC for MKV and other formats.")
                 }
                 Section("Storage") {
                     Button("Clear image cache") {
