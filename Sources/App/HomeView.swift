@@ -1,13 +1,25 @@
 import SwiftUI
 
 struct MainTabView: View {
+    @EnvironmentObject var session: Session
+
     var body: some View {
         TabView {
             HomeView().tabItem { Label("Home", systemImage: "house.fill") }
             LiveView().tabItem { Label("Live TV", systemImage: "tv") }
             MoviesView().tabItem { Label("Movies", systemImage: "film") }
             SeriesView().tabItem { Label("Series", systemImage: "rectangle.stack") }
-            SettingsView().tabItem { Label("More", systemImage: "ellipsis.circle") }
+            SearchTab().tabItem { Label("Search", systemImage: "magnifyingglass") }
+        }
+        .task { session.checkResumeOffer() }
+        .alert("Continue watching?", isPresented: Binding(
+            get: { session.resumeOffer != nil },
+            set: { if !$0 { session.resumeOffer = nil } }),
+               presenting: session.resumeOffer) { lp in
+            Button("Play") { session.resume(lp) }
+            Button("Not now", role: .cancel) { session.resumeOffer = nil }
+        } message: { lp in
+            Text(lp.subtitle.map { "\(lp.title) · \($0)" } ?? lp.title)
         }
     }
 }
@@ -17,6 +29,15 @@ struct HomeData: Codable {
     var newMovies: [VodItem] = []
     var topMovies: [VodItem] = []
     var newSeries: [SeriesItem] = []
+
+    static func build(movies m: [VodItem], shows s: [SeriesItem]) -> HomeData {
+        var d = HomeData()
+        d.newMovies = Array(m.sorted { ($0.added ?? .distantPast) > ($1.added ?? .distantPast) }.prefix(20))
+        d.topMovies = Array(m.filter { ($0.rating ?? 0) > 0 }.sorted { ($0.rating ?? 0) > ($1.rating ?? 0) }.prefix(20))
+        d.newSeries = Array(s.sorted { ($0.added ?? .distantPast) > ($1.added ?? .distantPast) }.prefix(20))
+        d.hero = (d.newMovies.prefix(8).filter { $0.poster != nil }).randomElement() ?? d.newMovies.first
+        return d
+    }
 }
 
 struct HomeView: View {
@@ -25,6 +46,7 @@ struct HomeView: View {
     @EnvironmentObject var favorites: FavoritesStore
     @StateObject var loader = Loader<HomeData>()
     @State var showSearch = false
+    @State var showSettings = false
 
     var body: some View {
         NavigationStack {
@@ -57,12 +79,13 @@ struct HomeView: View {
                     Text("Lumen").font(.title2.weight(.black)).foregroundStyle(Theme.gradient)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { showSearch = true } label: { Image(systemName: "magnifyingglass") }
+                    Button { showSettings = true } label: { Image(systemName: "gearshape.fill") }
                 }
             }
             .refreshable { await load(force: true) }
             .task { await load(force: false) }
             .sheet(isPresented: $showSearch) { SearchView() }
+            .sheet(isPresented: $showSettings) { SettingsView() }
             .navigationDestination(for: VodItem.self) { MovieDetailView(item: $0) }
             .navigationDestination(for: SeriesItem.self) { SeriesDetailView(series: $0) }
         }
@@ -76,12 +99,7 @@ struct HomeView: View {
             async let movies = (try? await prov.vodItems(category: nil)) ?? []
             async let shows = (try? await prov.series(category: nil)) ?? []
             let m = await movies, s = await shows
-            var d = HomeData()
-            d.newMovies = Array(m.sorted { ($0.added ?? .distantPast) > ($1.added ?? .distantPast) }.prefix(20))
-            d.topMovies = Array(m.filter { ($0.rating ?? 0) > 0 }.sorted { ($0.rating ?? 0) > ($1.rating ?? 0) }.prefix(20))
-            d.newSeries = Array(s.sorted { ($0.added ?? .distantPast) > ($1.added ?? .distantPast) }.prefix(20))
-            d.hero = (d.newMovies.prefix(8).filter { $0.poster != nil }).randomElement() ?? d.newMovies.first
-            return d
+            return HomeData.build(movies: m, shows: s)
         }
     }
 

@@ -64,19 +64,8 @@ enum Disk {
 @MainActor
 final class ProfileStore: ObservableObject {
     @Published private(set) var profiles: [Profile] = []
-    @AppStorage("lastProfileId") private var savedLastProfileId: String = ""
-    private static var autoConnectOffered = false
-
-    /// The profile to reopen automatically. Handed out only once per launch, so going back
-    /// to the profile list never jumps straight into a profile again.
-    var lastProfileId: String {
-        get {
-            if Self.autoConnectOffered { return "" }
-            Self.autoConnectOffered = true
-            return savedLastProfileId
-        }
-        set { savedLastProfileId = newValue }
-    }
+    /// The profile opened at launch.
+    @AppStorage("lastProfileId") var lastProfileId: String = ""
 
     init() { profiles = Disk.load("profiles.json", as: [Profile].self) ?? [] }
 
@@ -198,4 +187,18 @@ enum LiveFormatPref: String, CaseIterable, Identifiable {
     case hls, ts
     var id: String { rawValue }
     var title: String { self == .hls ? "HLS (.m3u8)" : "MPEG-TS (.ts)" }
+}
+
+// MARK: - Last played (for "continue where you left off" at launch)
+
+struct LastPlayed: Codable {
+    var profileId: UUID
+    var title: String
+    var subtitle: String?
+    var artwork: URL?
+    var channel: LiveChannel?
+    var vod: VodItem?
+    var episode: Episode?
+    var series: SeriesItem?
+    var date: Date
 }
