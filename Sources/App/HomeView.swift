@@ -12,7 +12,7 @@ struct MainTabView: View {
     }
 }
 
-struct HomeData {
+struct HomeData: Codable {
     var hero: VodItem?
     var newMovies: [VodItem] = []
     var topMovies: [VodItem] = []
@@ -72,7 +72,7 @@ struct HomeView: View {
 
     private func load(force: Bool) async {
         guard let prov = session.provider else { return }
-        await loader.load(force: force) {
+        await loader.load(cache: session.cacheKey("home"), force: force) {
             async let movies = (try? await prov.vodItems(category: nil)) ?? []
             async let shows = (try? await prov.series(category: nil)) ?? []
             let m = await movies, s = await shows
@@ -175,10 +175,7 @@ struct HeroView: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            RemoteImage(url: item.poster) { Theme.card }
-                .frame(height: 460)
-                .frame(maxWidth: .infinity)
-                .clipped()
+            Backdrop(url: item.poster, height: 460)
                 .overlay(LinearGradient(colors: [.clear, .clear, Theme.bg.opacity(0.85), Theme.bg],
                                         startPoint: .top, endPoint: .bottom))
             VStack(alignment: .leading, spacing: 12) {

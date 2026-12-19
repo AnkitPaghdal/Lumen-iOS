@@ -46,7 +46,20 @@ final class Session: ObservableObject {
         connecting = true
         lastError = nil
         defer { connecting = false }
+        provider = nil
+        account = nil
         let prov = ProviderFactory.make(p, secret: secret)
+        // A profile that has worked before opens straight away from its saved lists;
+        // the login finishes in the background.
+        if Disk.exists("cache-\(p.id.uuidString)-live-chans.json") {
+            provider = prov
+            profile = p
+            Task {
+                do { account = try await prov.login() }
+                catch { if provider === prov { lastError = error.localizedDescription } }
+            }
+            return true
+        }
         do {
             account = try await prov.login()
             provider = prov
@@ -62,6 +75,11 @@ final class Session: ObservableObject {
         provider = nil
         profile = nil
         account = nil
+        lastError = nil
+    }
+
+    func cacheKey(_ name: String) -> String? {
+        profile.map { "\($0.id.uuidString)-\(name)" }
     }
 
     // MARK: Building play items
@@ -111,6 +129,7 @@ final class Session: ObservableObject {
 }
 
 /// Generic async loader used by list screens.
+/// With a cache key, the last result is shown at once from disk and refreshed in the background.
 @MainActor
 final class Loader<T>: ObservableObject {
     @Published var value: T?
@@ -122,6 +141,30 @@ final class Loader<T>: ObservableObject {
         loading = true
         error = nil
         do { value = try await work() } catch { if !(error is CancellationError) { self.error = error.localizedDescription } }
+        loading = false
+    }
+}
+
+extension Loader where T: Codable {
+    func load(cache key: String?, force: Bool = false, _ work: @escaping () async throws -> T) async {
+        guard let key else { await load(force: force, work); return }
+        let file = "cache-\(key).json"
+        var fromDisk = false
+        if value == nil, let cached = Disk.load(file, as: T.self) {
+            value = cached
+            fromDisk = true
+        }
+        if value != nil && !force && !fromDisk { return }
+        loading = true
+        error = nil
+        do {
+            let fresh = try await work()
+            value = fresh
+            Disk.save(fresh, file)
+        } catch {
+            // Keep showing what we have; only report when there is nothing on screen.
+            if value == nil && !(error is CancellationError) { self.error = error.localizedDescription }
+        }
         loading = false
     }
 }
