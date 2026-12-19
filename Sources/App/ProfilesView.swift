@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ProfilesView: View {
     @EnvironmentObject var store: ProfileStore
@@ -9,6 +10,10 @@ struct ProfilesView: View {
     @State var sharing: Profile?
     @State var connectingId: UUID?
     @State var pendingImport: ProfileShare?
+    @State var pendingBundle: LumenShare.Bundle?
+    @State var lockedExport: String?
+    @State var exportPassword = ""
+    @State var importingFile = false
     @State var pasteError: String?
 
     var body: some View {
@@ -55,18 +60,42 @@ struct ProfilesView: View {
                     .scrollContentBackground(.hidden)
                 }
             }
+            .alert("Export password", isPresented: Binding(get: { lockedExport != nil }, set: { if !$0 { lockedExport = nil } })) {
+                SecureField("Password", text: $exportPassword)
+                Button("Open") { unlock() }
+                Button("Cancel", role: .cancel) { lockedExport = nil; exportPassword = "" }
+            } message: {
+                Text("This Lumen export is password protected.")
+            }
+            .confirmationDialog("Device identity", isPresented: Binding(
+                get: { pendingBundle != nil }, set: { if !$0 { pendingBundle = nil } }),
+                                titleVisibility: .visible, presenting: pendingBundle) { b in
+                Button("Use this profile's identity (same MAC)") { saveBundle(b, useIdentity: true) }
+                Button("Make a new identity for this device") { saveBundle(b, useIdentity: false) }
+                Button("Cancel", role: .cancel) { pendingBundle = nil }
+            } message: { _ in
+                Text("The export carries the full device identity. Using it lets this device log in as the same profile; your provider may allow only one device at a time.")
+            }
             .navigationTitle(store.profiles.isEmpty ? "" : "Who's watching?")
             .toolbar {
                 Menu {
                     Button { adding = true } label: { Label("Add manually", systemImage: "square.and.pencil") }
                     Button { scanning = true } label: { Label("Scan QR code", systemImage: "qrcode.viewfinder") }
-                    Button { pasteLink() } label: { Label("Paste shared link", systemImage: "doc.on.clipboard") }
+                    Button { importingFile = true } label: { Label("Import Lumen file (Android or iPhone)", systemImage: "folder") }
+                    Button { pasteLink() } label: { Label("Paste export or link", systemImage: "doc.on.clipboard") }
                 } label: { Image(systemName: "plus") }
             }
             .sheet(isPresented: $adding) { ProfileEditor(profile: nil) }
             .sheet(item: $editing) { p in ProfileEditor(profile: p) }
             .sheet(item: $sharing) { p in ProfileShareView(profile: p, secret: store.secret(for: p)) }
-            .fullScreenCover(isPresented: $scanning) { QRScanSheet { share in receive(share) } }
+            .fullScreenCover(isPresented: $scanning) { QRScanSheet { code in receive(code) } }
+            .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item]) { result in
+                guard case .success(let url) = result else { return }
+                let ok = url.startAccessingSecurityScopedResource()
+                defer { if ok { url.stopAccessingSecurityScopedResource() } }
+                if let text = try? String(contentsOf: url, encoding: .utf8) { receive(text) }
+                else { pasteError = "Couldn't read that file." }
+            }
             .confirmationDialog("Device identity", isPresented: Binding(
                 get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }),
                                 titleVisibility: .visible, presenting: pendingImport) { share in
@@ -79,16 +108,55 @@ struct ProfilesView: View {
         }
     }
 
-    private func receive(_ share: ProfileShare) {
+    /// Accepts a Lumen export (Android/iPhone format) or an older lumen:// link.
+    private func receive(_ text: String) {
+        pasteError = nil
         Task {
-            // Let the scanner finish closing before showing the next prompt.
+            // Let a scanner or file picker finish closing before showing the next prompt.
             try? await Task.sleep(nanoseconds: 600_000_000)
-            if share.kind == .stalker, share.mac?.isEmpty == false {
-                pendingImport = share
+            let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let share = ProfileShare.parse(t) {
+                if share.kind == .stalker, share.mac?.isEmpty == false { pendingImport = share } else { save(share, keepIdentity: true) }
+            } else if LumenShare.looksLikeExport(t) {
+                if LumenShare.isEncrypted(t) { exportPassword = ""; lockedExport = t } else { openExport(t, password: nil) }
             } else {
-                save(share, keepIdentity: true)
+                pasteError = LumenShare.ShareError.notLumen.localizedDescription
             }
         }
+    }
+
+    private func unlock() {
+        guard let t = lockedExport else { return }
+        lockedExport = nil
+        let pw = exportPassword
+        exportPassword = ""
+        openExport(t, password: pw)
+    }
+
+    private func openExport(_ text: String, password: String?) {
+        Task {
+            do {
+                let bundle = try await Task.detached { try LumenShare.decode(text, passphrase: password) }.value
+                if bundle.profiles.contains(where: { $0.identity != nil }) {
+                    pendingBundle = bundle
+                } else {
+                    saveBundle(bundle, useIdentity: false)
+                }
+            } catch {
+                pasteError = error.localizedDescription
+            }
+        }
+    }
+
+    private func saveBundle(_ b: LumenShare.Bundle, useIdentity: Bool) {
+        pendingBundle = nil
+        var last: Profile?
+        for sp in b.profiles {
+            let (p, pw) = LumenShare.profile(from: sp, useIdentity: useIdentity)
+            store.save(p, secret: pw)
+            last = p
+        }
+        if b.profiles.count == 1 { editing = last }   // let the user check it before connecting
     }
 
     private func save(_ share: ProfileShare, keepIdentity: Bool) {
@@ -100,10 +168,10 @@ struct ProfilesView: View {
 
     private func pasteLink() {
         pasteError = nil
-        if let text = UIPasteboard.general.string, let share = ProfileShare.parse(text) {
-            receive(share)
+        if let text = UIPasteboard.general.string, !text.isEmpty {
+            receive(text)
         } else {
-            pasteError = "The clipboard doesn't contain a Lumen profile link."
+            pasteError = "The clipboard is empty. Copy the Lumen export first."
         }
     }
 
