@@ -16,16 +16,23 @@ final class TitleSearch: ObservableObject {
             movies = []; series = []; searching = false; lastQuery = ""
             return
         }
+        // While the portal answers, keep the previous results narrowed to the new text.
+        let lower = query.lowercased()
+        movies = movies.filter { StalkerProvider.matches($0.name, lower) }
+        series = series.filter { StalkerProvider.matches($0.name, lower) }
         searching = true
         task = Task {
-            try? await Task.sleep(nanoseconds: 350_000_000)   // wait for typing to pause
+            try? await Task.sleep(nanoseconds: 120_000_000)   // debounce
             if Task.isCancelled { return }
-            async let m: [VodItem] = wantMovies ? ((try? await provider.searchVod(query)) ?? []) : []
-            async let s: [SeriesItem] = wantSeries ? ((try? await provider.searchSeries(query)) ?? []) : []
-            let (mm, ss) = await (m, s)
-            if Task.isCancelled { return }
-            movies = mm
-            series = ss
+            do {
+                let (mm, ss) = try await provider.searchTitles(query, movies: wantMovies, series: wantSeries)
+                if Task.isCancelled { return }
+                movies = mm
+                series = ss
+            } catch {
+                // A request cancelled by the next letter is never an error.
+                if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+            }
             lastQuery = query
             searching = false
         }

@@ -24,10 +24,67 @@ struct MoviesView: View {
     }
 }
 
+/// Stalker: one VOD list. Show folders (is_series) open the series screen, everything else the movie card.
+struct VODView: View {
+    @EnvironmentObject var session: Session
+    @StateObject var cats = Loader<[MediaCategory]>()
+
+    var body: some View {
+        NavigationStack {
+            CategoryList(loader: cats, icon: "film", movies: true, both: true) { await reload($0) }
+                .navigationTitle("VOD")
+                .navigationDestination(for: MediaCategory.self) { MovieGrid(category: $0, mixed: true) }
+                .navigationDestination(for: VodItem.self) { MovieDetailView(item: $0) }
+                .navigationDestination(for: SeriesItem.self) { SeriesDetailView(series: $0) }
+        }
+    }
+
+    private func reload(_ force: Bool) async {
+        guard let prov = session.provider else { return }
+        await cats.load(cache: session.cacheKey("vod-cats"), force: force) { [allCategory] + (try await prov.vodCategories()) }
+    }
+}
+
+/// Grid or list for movie and series categories, remembered between launches.
+struct LayoutToggle: View {
+    @AppStorage("gridLayout") var grid = true
+    var body: some View {
+        Button { grid.toggle() } label: { Image(systemName: grid ? "list.bullet" : "square.grid.2x2") }
+            .accessibilityLabel(grid ? "Show as list" : "Show as grid")
+    }
+}
+
+struct TitleRow: View {
+    let title: String
+    let url: URL?
+    var year: String? = nil
+    var rating: Double? = nil
+    var progress: Double? = nil
+    var isSeries = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            PosterCard(title: "", url: url, progress: progress, width: 56)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(2).foregroundStyle(.primary)
+                HStack(spacing: 8) {
+                    if isSeries { Label("Series", systemImage: "rectangle.stack").labelStyle(.titleAndIcon) }
+                    if let year { Text(year) }
+                    if let rating, rating > 0 { Text(String(format: "★ %.1f", rating)) }
+                }.font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
 struct CategoryList: View {
     @ObservedObject var loader: Loader<[MediaCategory]>
     let icon: String
     let movies: Bool
+    var both = false
     let load: (Bool) async -> Void
     @EnvironmentObject var session: Session
     @StateObject var search = TitleSearch()
@@ -36,7 +93,7 @@ struct CategoryList: View {
     var body: some View {
         Group {
             if query.trimmingCharacters(in: .whitespaces).count >= 2 {
-                TitleSearchResults(search: search, showMovies: movies, showSeries: !movies)
+                TitleSearchResults(search: search, showMovies: movies || both, showSeries: !movies || both)
             } else if let cats = loader.value {
                 List(cats) { c in
                     NavigationLink(value: c) {
@@ -53,8 +110,8 @@ struct CategoryList: View {
         }
         .background(Theme.bg.ignoresSafeArea())
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
-                    prompt: movies ? "Search all movies" : "Search all series")
-        .onChange(of: query) { search.run($0, provider: session.provider, movies: movies, series: !movies) }
+                    prompt: both ? "Search movies and series" : movies ? "Search all movies" : "Search all series")
+        .onChange(of: query) { search.run($0, provider: session.provider, movies: movies || both, series: !movies || both) }
         .task { await load(false) }
         .refreshable { await load(true) }
     }
@@ -67,6 +124,9 @@ enum SortMode: String, CaseIterable, Identifiable {
 
 struct MovieGrid: View {
     let category: MediaCategory
+    /// Stalker VOD: movies and show folders together.
+    var mixed = false
+    @AppStorage("gridLayout") var grid = true
     @EnvironmentObject var session: Session
     @EnvironmentObject var progress: ProgressStore
     @StateObject var loader = Loader<[VodItem]>()
@@ -89,30 +149,38 @@ struct MovieGrid: View {
         Group {
             if loader.value != nil {
                 if items.isEmpty {
-                    EmptyStateView(icon: "film", text: query.isEmpty ? "No movies in this category." : "No matches.")
+                    EmptyStateView(icon: "film", text: query.isEmpty ? (mixed ? "Nothing in this category." : "No movies in this category.") : "No matches.")
                 } else {
                     ScrollView {
-                        LazyVGrid(columns: gridColumns, spacing: 16) {
-                            ForEach(items) { v in
-                                NavigationLink(value: v) {
-                                    PosterCard(title: v.name, url: v.poster,
-                                               progress: progress.position(session.progressKey("vod-\(v.id)"))?.fraction,
-                                               rating: v.rating)
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    Button { session.play([session.item(vod: v)], at: 0) } label: { Label("Play", systemImage: "play.fill") }
-                                    Button { session.play([session.item(vod: v)], at: 0, startOver: true) } label: { Label("Play from start", systemImage: "backward.end.fill") }
+                        if grid {
+                            LazyVGrid(columns: gridColumns, spacing: 16) {
+                                ForEach(items) { v in
+                                    link(v) {
+                                        PosterCard(title: v.name, url: v.poster,
+                                                   progress: progress.position(session.progressKey("vod-\(v.id)"))?.fraction,
+                                                   rating: v.rating)
+                                    }
                                 }
                             }
+                            .padding()
+                        } else {
+                            LazyVStack(spacing: 10) {
+                                ForEach(items) { v in
+                                    link(v) {
+                                        TitleRow(title: v.name, url: v.poster, year: v.year, rating: v.rating,
+                                                 progress: progress.position(session.progressKey("vod-\(v.id)"))?.fraction,
+                                                 isSeries: v.isSeries == true)
+                                    }
+                                }
+                            }
+                            .padding()
                         }
-                        .padding()
                     }
                 }
             } else if let err = loader.error {
                 ErrorStateView(message: err) { Task { await load(true) } }
             } else {
-                LoadingView(text: "Loading movies…")
+                LoadingView(text: mixed ? "Loading…" : "Loading movies…")
             }
         }
         .background(Theme.bg.ignoresSafeArea())
@@ -120,18 +188,41 @@ struct MovieGrid: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(category.name)")
         .toolbar {
-            Menu {
-                Picker("Sort", selection: $sort) { ForEach(SortMode.allCases) { Text($0.rawValue).tag($0) } }
-            } label: { Image(systemName: "arrow.up.arrow.down") }
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                LayoutToggle()
+                Menu {
+                    Picker("Sort", selection: $sort) { ForEach(SortMode.allCases) { Text($0.rawValue).tag($0) } }
+                } label: { Image(systemName: "arrow.up.arrow.down") }
+            }
         }
         .task { await load(false) }
         .refreshable { await load(true) }
     }
 
+    /// Show folders open the series screen and never play; movies open their card.
+    @ViewBuilder private func link<L: View>(_ v: VodItem, @ViewBuilder label: () -> L) -> some View {
+        if v.isSeries == true {
+            NavigationLink(value: v.asSeries, label: label).buttonStyle(.plain)
+        } else {
+            NavigationLink(value: v, label: label)
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button { session.play([session.item(vod: v)], at: 0) } label: { Label("Play", systemImage: "play.fill") }
+                    Button { session.play([session.item(vod: v)], at: 0, startOver: true) } label: { Label("Play from start", systemImage: "backward.end.fill") }
+                }
+        }
+    }
+
+    /// Page 1 shows at once; the rest keeps loading in the background.
     private func load(_ force: Bool) async {
         guard let prov = session.provider else { return }
         let cid = category.id == "__all" ? nil : category.id
-        await loader.load(cache: session.cacheKey("vod-\(cid ?? "all")"), force: force) { try await prov.vodItems(category: cid) }
+        let loader = self.loader
+        await loader.load(cache: session.cacheKey("vod-\(cid ?? "all")"), force: force) {
+            try await prov.vodItems(category: cid) { first in
+                await MainActor.run { if loader.value == nil && !first.isEmpty { loader.value = first } }
+            }
+        }
     }
 }
 
@@ -229,6 +320,7 @@ struct SeriesView: View {
 
 struct SeriesGrid: View {
     let category: MediaCategory
+    @AppStorage("gridLayout") var grid = true
     @EnvironmentObject var session: Session
     @StateObject var loader = Loader<[SeriesItem]>()
     @State var query = ""
@@ -253,12 +345,21 @@ struct SeriesGrid: View {
                     EmptyStateView(icon: "rectangle.stack", text: query.isEmpty ? "No series in this category." : "No matches.")
                 } else {
                     ScrollView {
-                        LazyVGrid(columns: gridColumns, spacing: 16) {
-                            ForEach(items) { s in
-                                NavigationLink(value: s) { PosterCard(title: s.name, url: s.poster, rating: s.rating) }
-                                    .buttonStyle(.plain)
-                            }
-                        }.padding()
+                        if grid {
+                            LazyVGrid(columns: gridColumns, spacing: 16) {
+                                ForEach(items) { s in
+                                    NavigationLink(value: s) { PosterCard(title: s.name, url: s.poster, rating: s.rating) }
+                                        .buttonStyle(.plain)
+                                }
+                            }.padding()
+                        } else {
+                            LazyVStack(spacing: 10) {
+                                ForEach(items) { s in
+                                    NavigationLink(value: s) { TitleRow(title: s.name, url: s.poster, year: s.year, rating: s.rating) }
+                                        .buttonStyle(.plain)
+                                }
+                            }.padding()
+                        }
                     }
                 }
             } else if let err = loader.error {
@@ -272,9 +373,12 @@ struct SeriesGrid: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(category.name)")
         .toolbar {
-            Menu {
-                Picker("Sort", selection: $sort) { ForEach(SortMode.allCases) { Text($0.rawValue).tag($0) } }
-            } label: { Image(systemName: "arrow.up.arrow.down") }
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                LayoutToggle()
+                Menu {
+                    Picker("Sort", selection: $sort) { ForEach(SortMode.allCases) { Text($0.rawValue).tag($0) } }
+                } label: { Image(systemName: "arrow.up.arrow.down") }
+            }
         }
         .task { await load(false) }
         .refreshable { await load(true) }
@@ -390,10 +494,11 @@ struct SeriesDetailView: View {
         return (all[0], false)
     }
 
+    /// Previous / Next in the player stay inside the episode's season.
     private func play(_ target: (Episode, Bool), _ d: SeriesDetail) {
-        let all = d.sortedSeasons.flatMap { d.seasons[$0] ?? [] }
-        let items = all.map { session.item(episode: $0, series: d.series) }
-        let idx = all.firstIndex(of: target.0) ?? 0
+        let list = d.seasons[target.0.season] ?? [target.0]
+        let items = list.map { session.item(episode: $0, series: d.series) }
+        let idx = list.firstIndex(of: target.0) ?? 0
         session.play(items, at: idx)
     }
 

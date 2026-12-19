@@ -4,13 +4,24 @@ struct MainTabView: View {
     @EnvironmentObject var session: Session
 
     var body: some View {
+        // Tabs follow the profile type: Stalker portals have Live TV and one VOD section.
+        let stalker = session.profile?.kind == .stalker
         TabView {
             HomeView().tabItem { Label("Home", systemImage: "house.fill") }
             LiveView().tabItem { Label("Live TV", systemImage: "tv") }
-            MoviesView().tabItem { Label("Movies", systemImage: "film") }
-            SeriesView().tabItem { Label("Series", systemImage: "rectangle.stack") }
+            if stalker {
+                VODView().tabItem { Label("VOD", systemImage: "play.rectangle.on.rectangle") }
+            } else {
+                MoviesView().tabItem { Label("Movies", systemImage: "film") }
+                SeriesView().tabItem { Label("Series", systemImage: "rectangle.stack") }
+            }
             SearchTab().tabItem { Label("Search", systemImage: "magnifyingglass") }
+            if stalker {
+                SettingsView(inTab: true).tabItem { Label("More", systemImage: "ellipsis.circle") }
+            }
         }
+        // A new profile starts from fresh tabs, never on top of the old screens.
+        .id(session.profile?.id)
         .task { session.checkResumeOffer() }
         .alert("Continue watching?", isPresented: Binding(
             get: { session.resumeOffer != nil },
@@ -32,6 +43,7 @@ struct HomeData: Codable {
 
     static func build(movies m: [VodItem], shows s: [SeriesItem]) -> HomeData {
         var d = HomeData()
+        let m = m.filter { $0.isSeries != true }   // Stalker show folders are listed under series
         d.newMovies = Array(m.sorted { ($0.added ?? .distantPast) > ($1.added ?? .distantPast) }.prefix(20))
         d.topMovies = Array(m.filter { ($0.rating ?? 0) > 0 }.sorted { ($0.rating ?? 0) > ($1.rating ?? 0) }.prefix(20))
         d.newSeries = Array(s.sorted { ($0.added ?? .distantPast) > ($1.added ?? .distantPast) }.prefix(20))
