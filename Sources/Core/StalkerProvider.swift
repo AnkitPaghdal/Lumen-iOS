@@ -1,0 +1,293 @@
+import Foundation
+
+/// Stalker / Ministra middleware (MAG emulation). The identity (MAC, serial, device ids)
+/// comes from the profile — either one the provider issued or a generated one.
+final class StalkerProvider: IPTVProvider {
+    let profile: Profile
+    private let base: String          // e.g. http://host:port
+    private var endpoint: String?     // resolved load.php / portal.php URL
+    private var token: String = ""
+    private var authed = false
+    private var liveCache: [LiveChannel]?
+    private var vodPages: [String: [VodItem]] = [:]
+    private var seriesPages: [String: [SeriesItem]] = [:]
+
+    static let userAgent = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 1812 Safari/533.3"
+
+    init(profile: Profile) {
+        self.profile = profile
+        var s = profile.url.normalizedServer
+        for suffix in ["/c", "/stalker_portal/c", "/portal.php", "/server/load.php", "/stalker_portal/server/load.php"] {
+            if s.lowercased().hasSuffix(suffix) { s = String(s.dropLast(suffix.count)); break }
+        }
+        base = s
+    }
+
+    var mac: String { profile.mac.uppercased() }
+    var serial: String {
+        if !profile.serial.isEmpty { return profile.serial }
+        return String(Hashing.sha256Hex(mac).prefix(13))
+    }
+    var deviceId: String { profile.deviceId.isEmpty ? Hashing.sha256Hex(mac) : profile.deviceId }
+    var deviceId2: String { profile.deviceId2.isEmpty ? deviceId : profile.deviceId2 }
+    var signature: String { Hashing.sha256Hex(serial + mac) }
+
+    private var headers: [String: String] {
+        var h: [String: String] = [
+            "User-Agent": Self.userAgent,
+            "X-User-Agent": "Model: MAG250; Link: WiFi",
+            "Referer": base + "/c/",
+            "Accept": "*/*",
+            "Cookie": "mac=\(mac.urlEncoded); stb_lang=en; timezone=\(TimeZone.current.identifier.urlEncoded)"
+        ]
+        if !token.isEmpty { h["Authorization"] = "Bearer \(token)" }
+        return h
+    }
+
+    private func url(_ ep: String, _ params: [(String, String)]) throws -> URL {
+        var s = ep + "?"
+        s += params.map { "\($0.0)=\($0.1.urlEncoded)" }.joined(separator: "&")
+        s += "&JsHttpRequest=1-xml"
+        guard let u = URL(string: s) else { throw ProviderError.badURL }
+        return u
+    }
+
+    private func call(_ params: [(String, String)]) async throws -> Any? {
+        guard let ep = endpoint else { throw ProviderError.message("Not connected to the portal yet.") }
+        let any = try await HTTP.json(try url(ep, params), headers: headers)
+        return (any as? [String: Any])?["js"]
+    }
+
+    private func findEndpoint() async throws {
+        if endpoint != nil { return }
+        let candidates = ["/portal.php", "/server/load.php", "/stalker_portal/server/load.php", "/c/portal.php"]
+        var lastError: Error = ProviderError.message("No Stalker portal found at this address.")
+        for c in candidates {
+            let ep = base + c
+            do {
+                let u = try url(ep, [("type", "stb"), ("action", "handshake"), ("token", ""), ("prehash", "0")])
+                let any = try await HTTP.json(u, headers: headers)
+                if let js = (any as? [String: Any])?.dict("js"), let t = js.str("token") {
+                    endpoint = ep
+                    token = t
+                    return
+                }
+            } catch { lastError = error }
+        }
+        throw lastError
+    }
+
+    func login() async throws -> AccountInfo {
+        guard !mac.isEmpty else { throw ProviderError.auth("This portal needs a MAC address.") }
+        authed = false
+        token = ""
+        endpoint = nil
+        try await findEndpoint()
+
+        let metrics = "{\"mac\":\"\(mac)\",\"sn\":\"\(serial)\",\"type\":\"STB\",\"model\":\"MAG250\",\"uid\":\"\(deviceId)\",\"random\":\"\"}"
+        var lastStatus = 0
+        for attempt in 0..<4 {
+            let ts = String(Int(Date().timeIntervalSince1970))  // seconds — ms triggers "Time out of sync"
+            let params: [(String, String)] = [
+                ("type", "stb"), ("action", "get_profile"), ("hd", "1"),
+                ("ver", "ImageDescription: 0.2.18-r23-250; ImageDate: Thu Sep 13 11:31:16 EEST 2018; PORTAL version: 5.6.2; API Version: JS API version: 343; STB API version: 146; Player Engine version: 0x58c"),
+                ("num_banks", "2"), ("sn", serial), ("stb_type", "MAG250"), ("client_type", "STB"),
+                ("image_version", "220"), ("video_out", "hdmi"), ("device_id", deviceId), ("device_id2", deviceId2),
+                ("signature", signature), ("auth_second_step", attempt == 0 ? "0" : "1"), ("hw_version", "1.7-BD-00"),
+                ("not_valid_token", "0"), ("metrics", metrics), ("hw_version_2", String(Hashing.sha256Hex(mac).lowercased().prefix(40))),
+                ("timestamp", ts), ("api_signature", "262"), ("prehash", "")
+            ]
+            let js = try await call(params) as? [String: Any]
+            if let t2 = js?.str("token"), !t2.isEmpty { token = t2 }
+            let status = js?.int("status") ?? 0
+            lastStatus = status
+            if status == 2 {
+                // "Authentication request" — portal may want a second step; retry shortly.
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                continue
+            }
+            if status != 0, let blocked = js?.str("block_msg") ?? js?.str("msg") {
+                throw ProviderError.auth("Portal says: \(blocked)")
+            }
+            break
+        }
+        if lastStatus == 2 {
+            throw ProviderError.auth("The portal keeps asking for authentication (status 2). This line is usually locked to the provider's own app or needs the MAC registered with your provider.")
+        }
+
+        // Verify with a real content call before declaring success.
+        _ = try await call([("type", "itv"), ("action", "get_genres")])
+        authed = true
+
+        var info = AccountInfo()
+        if let acc = try? await call([("type", "account_info"), ("action", "get_main_info")]) as? [String: Any] {
+            info.note = acc.str("phone") ?? acc.str("fname")
+            if let end = acc.str("end_date"), let d = Self.dateFormatter.date(from: end) { info.expires = d }
+        }
+        info.status = "Active"
+        return info
+    }
+
+    static let dateFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"; f.locale = Locale(identifier: "en_US_POSIX"); return f
+    }()
+
+    private func ensure() async throws { if !authed { _ = try await login() } }
+
+    private func abs(_ s: String?) -> URL? {
+        guard let s, !s.isEmpty else { return nil }
+        if s.hasPrefix("http") { return URL(string: s) }
+        return URL(string: base + (s.hasPrefix("/") ? "" : "/") + s)
+    }
+
+    private func genres(_ type: String, action: String) async throws -> [MediaCategory] {
+        try await ensure()
+        let js = try await call([("type", type), ("action", action)])
+        let arr = js as? [[String: Any]] ?? []
+        return arr.compactMap { d in
+            guard let id = d.str("id"), let t = d.str("title") ?? d.str("name") else { return nil }
+            if id == "*" { return nil }
+            return MediaCategory(id: id, name: t)
+        }
+    }
+
+    // MARK: Live
+    func liveCategories() async throws -> [MediaCategory] { try await genres("itv", action: "get_genres") }
+
+    func liveChannels(category: String?) async throws -> [LiveChannel] {
+        try await ensure()
+        if liveCache == nil {
+            let js = try await call([("type", "itv"), ("action", "get_all_channels")]) as? [String: Any]
+            let data = js?.arr("data") ?? []
+            liveCache = data.compactMap { d in
+                guard let id = d.str("id"), let cmd = d.str("cmd") else { return nil }
+                return LiveChannel(id: id, name: d.str("name") ?? "Channel", number: d.int("number"),
+                                   logo: abs(d.str("logo")), categoryId: d.str("tv_genre_id"),
+                                   epgId: d.str("xmltv_id"), source: cmd, hasArchive: d.bool("tv_archive"))
+            }
+        }
+        let all = liveCache ?? []
+        guard let category else { return all }
+        return all.filter { $0.categoryId == category }
+    }
+
+    func shortEPG(_ channel: LiveChannel) async throws -> [EPGEntry] {
+        try await ensure()
+        let js = try await call([("type", "itv"), ("action", "get_short_epg"), ("ch_id", channel.id), ("size", "6")])
+        let arr = js as? [[String: Any]] ?? []
+        return arr.compactMap { d in
+            guard let s = d.dbl("start_timestamp"), let e = d.dbl("stop_timestamp") else { return nil }
+            return EPGEntry(title: d.str("name") ?? "", description: d.str("descr"),
+                            start: Date(timeIntervalSince1970: s), end: Date(timeIntervalSince1970: e))
+        }
+    }
+
+    private func createLink(type: String, cmd: String, series: String = "") async throws -> URL {
+        try await ensure()
+        // Some portals already give a direct URL inside cmd ("ffmpeg http://...") that needs no create_link.
+        let js = try await call([("type", type), ("action", "create_link"), ("cmd", cmd), ("series", series),
+                                 ("forced_storage", "undefined"), ("disable_ad", "0"), ("download", "0")]) as? [String: Any]
+        var link = js?.str("cmd") ?? cmd
+        for prefix in ["ffmpeg ", "ffrt ", "ffrt2 ", "ffrt3 ", "ffrt4 ", "auto "] where link.hasPrefix(prefix) {
+            link = String(link.dropFirst(prefix.count))
+        }
+        link = link.trimmingCharacters(in: .whitespaces)
+        if link.contains("stream=&") || link.hasSuffix("stream=") {
+            throw ProviderError.message("The portal didn't return a stream for this item.")
+        }
+        return try directURL(link)
+    }
+
+    func resolve(live: LiveChannel) async throws -> URL { try await createLink(type: "itv", cmd: live.source) }
+
+    // MARK: VOD
+    func vodCategories() async throws -> [MediaCategory] { try await genres("vod", action: "get_categories") }
+
+    private func orderedList(type: String, extra: [(String, String)], maxPages: Int) async throws -> [[String: Any]] {
+        try await ensure()
+        var out: [[String: Any]] = []
+        var page = 1
+        while page <= maxPages {
+            let js = try await call([("type", type), ("action", "get_ordered_list"), ("sortby", "added"), ("p", String(page))] + extra) as? [String: Any]
+            let data = js?.arr("data") ?? []
+            out += data
+            let total = js?.int("total_items") ?? 0
+            let per = max(js?.int("max_page_items") ?? 14, 1)
+            if data.isEmpty || out.count >= total || page * per >= total { break }
+            page += 1
+        }
+        return out
+    }
+
+    func vodItems(category: String?) async throws -> [VodItem] {
+        let key = category ?? "*"
+        if let c = vodPages[key] { return c }
+        let data = try await orderedList(type: "vod", extra: [("category", key), ("genre", key)], maxPages: category == nil ? 6 : 25)
+        let items: [VodItem] = data.compactMap { d in
+            guard let id = d.str("id"), let cmd = d.str("cmd") else { return nil }
+            if d.bool("is_series") { return nil }
+            return VodItem(id: id, name: d.str("name") ?? "Movie", poster: abs(d.str("screenshot_uri")),
+                           categoryId: d.str("category_id") ?? category, rating: d.dbl("rating_imdb") ?? d.dbl("rating_kinopoisk"),
+                           year: d.str("year"), plot: d.str("description"),
+                           added: d.str("added").flatMap { Self.dateFormatter.date(from: $0) },
+                           containerExtension: nil, source: cmd)
+        }
+        vodPages[key] = items
+        return items
+    }
+
+    func vodDetail(_ item: VodItem) async throws -> VodDetail {
+        VodDetail(item: item, plot: item.plot)
+    }
+
+    func resolve(vod: VodItem) async throws -> URL { try await createLink(type: "vod", cmd: vod.source) }
+
+    // MARK: Series
+    func seriesCategories() async throws -> [MediaCategory] {
+        (try? await genres("series", action: "get_categories")) ?? []
+    }
+
+    func series(category: String?) async throws -> [SeriesItem] {
+        let key = category ?? "*"
+        if let c = seriesPages[key] { return c }
+        let data = try await orderedList(type: "series", extra: [("category", key)], maxPages: category == nil ? 6 : 25)
+        let items: [SeriesItem] = data.compactMap { d in
+            guard let id = d.str("id") else { return nil }
+            return SeriesItem(id: id, name: d.str("name") ?? "Series", poster: abs(d.str("screenshot_uri")),
+                              categoryId: d.str("category_id") ?? category, rating: d.dbl("rating_imdb"),
+                              year: d.str("year"), plot: d.str("description"),
+                              added: d.str("added").flatMap { Self.dateFormatter.date(from: $0) })
+        }
+        seriesPages[key] = items
+        return items
+    }
+
+    func seriesDetail(_ s: SeriesItem) async throws -> SeriesDetail {
+        let data = try await orderedList(type: "series", extra: [("movie_id", s.id), ("season_id", "0"), ("episode_id", "0")], maxPages: 10)
+        var seasons: [Int: [Episode]] = [:]
+        for (idx, d) in data.enumerated() {
+            guard let cmd = d.str("cmd") else { continue }
+            let seasonNum = d.int("season_number") ?? Self.firstNumber(in: d.str("name")) ?? (idx + 1)
+            let nums: [Int] = (d["series"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue ?? Int("\($0)") } ?? []
+            for n in nums {
+                seasons[seasonNum, default: []].append(
+                    Episode(id: "\(d.str("id") ?? "\(seasonNum)")-\(n)", title: "Episode \(n)", season: seasonNum, number: n,
+                            plot: nil, still: nil, durationSecs: nil, source: "\(cmd)|\(n)"))
+            }
+        }
+        return SeriesDetail(series: s, seasons: seasons)
+    }
+
+    static func firstNumber(in s: String?) -> Int? {
+        guard let s else { return nil }
+        let digits = s.split(whereSeparator: { !$0.isNumber }).first
+        return digits.flatMap { Int($0) }
+    }
+
+    func resolve(episode: Episode, of series: SeriesItem) async throws -> URL {
+        let parts = episode.source.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+        let cmd = String(parts.first ?? "")
+        let num = parts.count > 1 ? String(parts[1]) : ""
+        return try await createLink(type: "vod", cmd: cmd, series: num)
+    }
+}
