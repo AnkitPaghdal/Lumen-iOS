@@ -211,14 +211,12 @@ struct ChannelListView: View {
         .searchable(text: $query, prompt: "Search \(route.title)")
         .task { await load(false) }
         .onDisappear { if !fullscreen { holder.stop() } }
-        // Full screen grows out of the preview in place, instead of sliding up as a new screen.
-        .overlay {
-            if fullscreen, let m = holder.model {
-                PlayerScreen(model: m) { setFullscreen(false) }
-                    .ignoresSafeArea()
-                    .transition(.asymmetric(insertion: .scale(scale: 0.35, anchor: .top).combined(with: .opacity),
-                                            removal: .scale(scale: 0.35, anchor: .top).combined(with: .opacity)))
-                    .zIndex(1)
+        // One video view for both sizes: it sits over the preview slot and grows to full screen,
+        // so the picture never has to move between screens (no black preview, no slide-up).
+        .overlayPreferenceValue(PreviewSlotKey.self) { anchor in
+            if let m = holder.model {
+                LiveVideoLayer(model: m, slot: anchor, fullscreen: fullscreen,
+                               open: { setFullscreen(true) }, close: { setFullscreen(false) })
             }
         }
         .toolbar(fullscreen ? .hidden : .visible, for: .navigationBar)
@@ -227,13 +225,12 @@ struct ChannelListView: View {
     }
 
     private func setFullscreen(_ on: Bool) {
-        withAnimation(.easeInOut(duration: 0.28)) { fullscreen = on }
-        if !on { holder.model?.engineVersion += 1 }
+        withAnimation(.easeInOut(duration: 0.3)) { fullscreen = on }
     }
 
     @ViewBuilder private var preview: some View {
         if let m = holder.model {
-            PreviewPanel(model: m, isFullscreen: fullscreen) { setFullscreen(true) }
+            PreviewPanel(model: m)
         }
     }
 
@@ -381,55 +378,20 @@ struct LiveChannelRow: View {
     }
 }
 
-/// The small player above the list. Tapping it opens the same stream full screen.
+struct PreviewSlotKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = nextValue() ?? value }
+}
+
+/// The space above the list where the preview video sits, plus the channel's guide line.
 struct PreviewPanel: View {
     @ObservedObject var model: PlayerModel
-    let isFullscreen: Bool
-    let openFullscreen: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ZStack {
-                Color.black
-                EngineSurface(engineView: model.engine?.view, version: model.engineVersion, active: !isFullscreen)
-                    .allowsHitTesting(false)
-                switch model.phase {
-                case .failed(let msg):
-                    VStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.accent)
-                        Text(msg).font(.caption).multilineTextAlignment(.center).foregroundStyle(.white).padding(.horizontal)
-                        Button("Try again") { model.retry() }.buttonStyle(.borderedProminent).controlSize(.small)
-                    }
-                default:
-                    EmptyView()
-                }
-                VStack {
-                    HStack {
-                        Spacer()
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.footnote.bold()).padding(8)
-                            .background(.black.opacity(0.55), in: Circle())
-                    }
-                    Spacer()
-                    HStack {
-                        Text("LIVE").font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.red, in: RoundedRectangle(cornerRadius: 3))
-                        Text(model.engineKind.rawValue).font(.caption2.bold()).foregroundStyle(.white.opacity(0.7))
-                        Spacer()
-                        Button { model.togglePlay() } label: {
-                            Image(systemName: model.userPaused ? "play.fill" : "pause.fill")
-                                .font(.footnote.bold()).padding(8)
-                                .background(.black.opacity(0.55), in: Circle())
-                        }.buttonStyle(.plain)
-                    }
-                }
-                .foregroundStyle(.white)
-                .padding(8)
-            }
-            .aspectRatio(16/9, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .contentShape(Rectangle())
-            .onTapGesture(perform: openFullscreen)
+            Color.clear
+                .aspectRatio(16/9, contentMode: .fit)
+                .anchorPreference(key: PreviewSlotKey.self, value: .bounds) { $0 }
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(model.item.title).font(.headline).lineLimit(1)
@@ -450,5 +412,82 @@ struct PreviewPanel: View {
         .padding(.horizontal, 12)
         .padding(.top, 8)
         .padding(.bottom, 6)
+    }
+}
+
+/// Draws the live video once, either over the preview slot or full screen, with the right controls on top.
+struct LiveVideoLayer: View {
+    @ObservedObject var model: PlayerModel
+    let slot: Anchor<CGRect>?
+    let fullscreen: Bool
+    let open: () -> Void
+    let close: () -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            let r = fullscreen ? CGRect(origin: .zero, size: geo.size) : (slot.map { geo[$0] } ?? .zero)
+            ZStack(alignment: .topLeading) {
+                if fullscreen { Color.black }
+                EngineSurface(engineView: model.engine?.view, version: model.engineVersion)
+                    .frame(width: r.width, height: r.height)
+                    .clipShape(RoundedRectangle(cornerRadius: fullscreen ? 0 : 12, style: .continuous))
+                    .offset(x: r.minX, y: r.minY)
+                    .allowsHitTesting(false)
+                if fullscreen {
+                    PlayerScreen(model: model, onClose: close)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                } else if r.width > 0 {
+                    previewChrome
+                        .frame(width: r.width, height: r.height)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: open)
+                        .offset(x: r.minX, y: r.minY)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+        }
+        .ignoresSafeArea(edges: fullscreen ? .all : [])
+    }
+
+    private var previewChrome: some View {
+        ZStack {
+            if case .failed(let msg) = model.phase {
+                Color.black.opacity(0.6)
+                VStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.accent)
+                    Text(msg).font(.caption).multilineTextAlignment(.center).foregroundStyle(.white).padding(.horizontal)
+                    Button("Try again") { model.retry() }.buttonStyle(.borderedProminent).controlSize(.small)
+                }
+            }
+            VStack {
+                HStack {
+                    Spacer()
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.footnote.bold()).padding(8)
+                        .background(.black.opacity(0.55), in: Circle())
+                }
+                Spacer()
+                HStack {
+                    if model.currentLiveDelay >= 1 {
+                        Button { model.goLive() } label: {
+                            Text("GO LIVE").font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(.white.opacity(0.25), in: RoundedRectangle(cornerRadius: 3))
+                        }.buttonStyle(.plain)
+                    } else {
+                        Text("LIVE").font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.red, in: RoundedRectangle(cornerRadius: 3))
+                    }
+                    Text(model.engineKind.rawValue).font(.caption2.bold()).foregroundStyle(.white.opacity(0.7))
+                    Spacer()
+                    Button { model.togglePlay() } label: {
+                        Image(systemName: model.userPaused ? "play.fill" : "pause.fill")
+                            .font(.footnote.bold()).padding(8)
+                            .background(.black.opacity(0.55), in: Circle())
+                    }.buttonStyle(.plain)
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(8)
+        }
     }
 }
