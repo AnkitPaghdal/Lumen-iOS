@@ -77,6 +77,15 @@ struct VodItem: Identifiable, Hashable, Codable {
     var containerExtension: String?
     /// Direct URL or Stalker cmd
     var source: String
+    /// Stalker: `is_series == 1`, a show folder. Opens the series screen, never plays.
+    var isSeries: Bool? = nil
+    var genre: String? = nil
+
+    /// The same folder as a series, for the series screen.
+    var asSeries: SeriesItem {
+        SeriesItem(id: "vod:" + id, name: name, poster: poster, categoryId: categoryId, rating: rating,
+                   year: year, plot: plot, added: added)
+    }
 }
 
 struct SeriesItem: Identifiable, Hashable, Codable {
