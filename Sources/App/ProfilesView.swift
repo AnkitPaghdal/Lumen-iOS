@@ -5,8 +5,11 @@ struct ProfilesView: View {
     @EnvironmentObject var session: Session
     @State var editing: Profile?
     @State var adding = false
+    @State var scanning = false
+    @State var sharing: Profile?
     @State var connectingId: UUID?
-    @State var autoTried = false
+    @State var pendingImport: ProfileShare?
+    @State var pasteError: String?
 
     var body: some View {
         NavigationStack {
@@ -21,10 +24,13 @@ struct ProfilesView: View {
                         Button { adding = true } label: {
                             Label("Add a provider", systemImage: "plus").frame(maxWidth: 260).padding(.vertical, 6)
                         }.buttonStyle(.borderedProminent)
+                        Button { scanning = true } label: {
+                            Label("Scan a QR code from another Lumen", systemImage: "qrcode.viewfinder").frame(maxWidth: 260).padding(.vertical, 6)
+                        }.buttonStyle(.bordered)
                     }.padding()
                 } else {
                     List {
-                        if let err = session.lastError {
+                        if let err = session.lastError ?? pasteError {
                             Section {
                                 Label(err, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.footnote)
                             }
@@ -34,12 +40,14 @@ struct ProfilesView: View {
                                 Button { connect(p) } label: { row(p) }
                                     .contextMenu {
                                         Button { editing = p } label: { Label("Edit", systemImage: "pencil") }
+                                        Button { sharing = p } label: { Label("Share with QR code", systemImage: "qrcode") }
                                         Button { store.duplicate(p) } label: { Label("Duplicate (new identity)", systemImage: "plus.square.on.square") }
                                         Button(role: .destructive) { store.delete(p) } label: { Label("Delete", systemImage: "trash") }
                                     }
                                     .swipeActions {
                                         Button(role: .destructive) { store.delete(p) } label: { Label("Delete", systemImage: "trash") }
                                         Button { editing = p } label: { Label("Edit", systemImage: "pencil") }.tint(.blue)
+                                        Button { sharing = p } label: { Label("Share", systemImage: "qrcode") }.tint(.purple)
                                     }
                             }
                         }
@@ -49,18 +57,53 @@ struct ProfilesView: View {
             }
             .navigationTitle(store.profiles.isEmpty ? "" : "Who's watching?")
             .toolbar {
-                if !store.profiles.isEmpty {
-                    Button { adding = true } label: { Image(systemName: "plus") }
-                }
+                Menu {
+                    Button { adding = true } label: { Label("Add manually", systemImage: "square.and.pencil") }
+                    Button { scanning = true } label: { Label("Scan QR code", systemImage: "qrcode.viewfinder") }
+                    Button { pasteLink() } label: { Label("Paste shared link", systemImage: "doc.on.clipboard") }
+                } label: { Image(systemName: "plus") }
             }
             .sheet(isPresented: $adding) { ProfileEditor(profile: nil) }
             .sheet(item: $editing) { p in ProfileEditor(profile: p) }
-            .onAppear {
-                // Reconnect to the last-used profile once per launch.
-                guard !autoTried else { return }
-                autoTried = true
-                if let p = store.profiles.first(where: { $0.id.uuidString == store.lastProfileId }) { connect(p) }
+            .sheet(item: $sharing) { p in ProfileShareView(profile: p, secret: store.secret(for: p)) }
+            .fullScreenCover(isPresented: $scanning) { QRScanSheet { share in receive(share) } }
+            .confirmationDialog("Device identity", isPresented: Binding(
+                get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }),
+                                titleVisibility: .visible, presenting: pendingImport) { share in
+                Button("Use the same identity (MAC \(share.mac ?? ""))") { save(share, keepIdentity: true) }
+                Button("Make a new identity for this device") { save(share, keepIdentity: false) }
+                Button("Cancel", role: .cancel) { pendingImport = nil }
+            } message: { _ in
+                Text("The same MAC lets this device use the same subscription, but many providers allow only one device at a time.")
             }
+        }
+    }
+
+    private func receive(_ share: ProfileShare) {
+        Task {
+            // Let the scanner finish closing before showing the next prompt.
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            if share.kind == .stalker, share.mac?.isEmpty == false {
+                pendingImport = share
+            } else {
+                save(share, keepIdentity: true)
+            }
+        }
+    }
+
+    private func save(_ share: ProfileShare, keepIdentity: Bool) {
+        pendingImport = nil
+        let p = share.makeProfile(keepIdentity: keepIdentity)
+        store.save(p, secret: share.password)
+        editing = p   // let the user check it before connecting
+    }
+
+    private func pasteLink() {
+        pasteError = nil
+        if let text = UIPasteboard.general.string, let share = ProfileShare.parse(text) {
+            receive(share)
+        } else {
+            pasteError = "The clipboard doesn't contain a Lumen profile link."
         }
     }
 
@@ -107,9 +150,19 @@ struct ProfileEditor: View {
     @State var serial = ""
     @State var deviceId = ""
     @State var deviceId2 = ""
+    @State var signature = ""
+    @State var stbModel = "MAG250"
+    @State var userAgent = ""
+    @State var timezone = ""
+    @State var language = ""
+    @State var imageVersion = ""
+    @State var hwVersion = ""
+    @State var portalPath = ""
     @State var showAdvanced = false
     @State var testing = false
     @State var testResult: String?
+
+    static let models = ["MAG250", "MAG254", "MAG256", "MAG270", "MAG322", "MAG324", "MAG349", "MAG351", "MAG352", "MAG420", "MAG424", "AuraHD"]
 
     var body: some View {
         NavigationStack {
@@ -139,10 +192,25 @@ struct ProfileEditor: View {
                     }
                     Section {
                         DisclosureGroup("Advanced identity", isExpanded: $showAdvanced) {
-                            field("Serial number (optional)", $serial)
-                            field("Device ID (optional)", $deviceId)
-                            field("Device ID 2 (optional)", $deviceId2)
+                            Picker("Box model", selection: $stbModel) {
+                                ForEach(Self.models, id: \.self) { Text($0).tag($0) }
+                            }
+                            field("Serial number", $serial)
+                            HStack {
+                                field("Device ID", $deviceId)
+                                Button("From MAC") { deviceId = Hashing.sha256Hex(mac.uppercased()); deviceId2 = deviceId }.font(.footnote)
+                            }
+                            field("Device ID 2", $deviceId2)
+                            field("Signature", $signature)
+                            field("User agent", $userAgent)
+                            field("Time zone (e.g. America/Halifax)", $timezone)
+                            field("Language (e.g. en)", $language)
+                            field("Image version (e.g. 220)", $imageVersion)
+                            field("Hardware version (e.g. 1.7-BD-00)", $hwVersion)
+                            field("Portal path (e.g. /portal.php)", $portalPath)
                         }
+                    } footer: {
+                        Text("Leave blank to use the defaults. Copy these from your MAG box or provider if the portal rejects Lumen.")
                     }
                 case .m3u:
                     Section {
@@ -189,6 +257,15 @@ struct ProfileEditor: View {
         name = p.name; kind = p.kind; url = p.url; username = p.username
         password = store.secret(for: p); mac = p.mac; serial = p.serial
         deviceId = p.deviceId; deviceId2 = p.deviceId2
+        signature = p.signature ?? ""; stbModel = p.stbModel ?? "MAG250"; userAgent = p.userAgent ?? ""
+        timezone = p.timezone ?? ""; language = p.language ?? ""; imageVersion = p.imageVersion ?? ""
+        hwVersion = p.hwVersion ?? ""; portalPath = p.portalPath ?? ""
+        showAdvanced = !(serial + deviceId + signature + userAgent + timezone + portalPath).isEmpty
+    }
+
+    private func clean(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespaces)
+        return t.isEmpty ? nil : t
     }
 
     private func build() -> (Profile, String) {
@@ -208,6 +285,10 @@ struct ProfileEditor: View {
         p.serial = serial.trimmingCharacters(in: .whitespaces)
         p.deviceId = deviceId.trimmingCharacters(in: .whitespaces)
         p.deviceId2 = deviceId2.trimmingCharacters(in: .whitespaces)
+        p.signature = clean(signature)
+        p.stbModel = stbModel == "MAG250" ? nil : stbModel
+        p.userAgent = clean(userAgent); p.timezone = clean(timezone); p.language = clean(language)
+        p.imageVersion = clean(imageVersion); p.hwVersion = clean(hwVersion); p.portalPath = clean(portalPath)
         p.name = name.trimmingCharacters(in: .whitespaces).isEmpty ? (URL(string: u.normalizedServer)?.host ?? k.title) : name
         return (p, pw)
     }
