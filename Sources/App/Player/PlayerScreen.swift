@@ -105,6 +105,7 @@ struct PlayerScreen: View {
                     }.opacity(controlsVisible ? 1 : 0)
                 } else if controlsVisible {
                     controls
+                        .frame(width: geo.size.width, height: geo.size.height)
                         .transition(.opacity)
                 }
 
@@ -117,7 +118,11 @@ struct PlayerScreen: View {
                     }.allowsHitTesting(false)
                 }
             }
+            // Pin everything to the screen size so showing the controls can never resize (zoom) the video
+            // or push buttons off the edge.
+            .frame(width: geo.size.width, height: geo.size.height)
         }
+        .ignoresSafeArea(.keyboard)
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .preferredColorScheme(.dark)
@@ -139,10 +144,8 @@ struct PlayerScreen: View {
     @ViewBuilder private var statusLayer: some View {
         switch model.phase {
         case .resolving, .loading:
-            VStack(spacing: 12) {
-                ProgressView().scaleEffect(1.6).tint(.white)
-                Text(model.phase == .resolving ? "Getting stream…" : "Loading…").font(.footnote).foregroundStyle(.white.opacity(0.8))
-            }.allowsHitTesting(false)
+            Text(model.item.title).font(.footnote).foregroundStyle(.white.opacity(0.6))
+                .allowsHitTesting(false)
         case .failed(let msg):
             VStack(spacing: 14) {
                 Image(systemName: "exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(Theme.accent)
@@ -161,9 +164,7 @@ struct PlayerScreen: View {
                 }
             }
         default:
-            if model.buffering {
-                ProgressView().scaleEffect(1.4).tint(.white).allowsHitTesting(false)
-            }
+            EmptyView()
         }
     }
 
@@ -173,7 +174,7 @@ struct PlayerScreen: View {
         Color.clear
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { loc in
-                guard !locked, !model.isLive else { return }
+                guard !locked else { return }
                 let left = loc.x < size.width / 2
                 model.seek(by: left ? -Double(seekStep) : Double(seekStep))
                 doubleTapFlash = left ? -1 : 1
@@ -245,67 +246,125 @@ struct PlayerScreen: View {
                 Spacer()
                 bottomBar
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func iconButton(_ name: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: name).font(.title3)
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
         }
     }
 
     private var topBar: some View {
-        HStack(spacing: 18) {
-            Button { close() } label: { Image(systemName: "chevron.down").font(.title2.weight(.semibold)) }
+        HStack(spacing: 6) {
+            Button { close() } label: {
+                Image(systemName: "chevron.down").font(.title2.weight(.semibold))
+                    .frame(width: 48, height: 48)
+                    .contentShape(Rectangle())
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.item.title).font(.headline).lineLimit(1)
                 if let s = model.item.subtitle { Text(s).font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1) }
             }
-            Spacer()
-            if model.engineKind == .apple { AirPlayButton().frame(width: 30, height: 30) }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(-1)
+            languageMenu
+            if model.engineKind == .apple { AirPlayButton().frame(width: 40, height: 40) }
             if model.engineKind == .apple, AVPictureInPictureController.isPictureInPictureSupported() {
-                Button { startPiP() } label: { Image(systemName: "pip.enter") }
+                iconButton("pip.enter") { startPiP() }
             }
-            Button { model.toggleFill() } label: {
-                Image(systemName: model.fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-            }
-            Button { toggleRotationLock() } label: {
-                Image(systemName: rotationLocked ? "lock.rotation" : "rotate.right")
-            }
-            Button { locked = true; scheduleHide() } label: { Image(systemName: "lock") }
+            iconButton(model.fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") { model.toggleFill() }
+            iconButton(rotationLocked ? "lock.rotation" : "rotate.right") { toggleRotationLock() }
+            iconButton("lock") { locked = true; scheduleHide() }
         }
-        .font(.title3)
         .foregroundStyle(.white)
     }
 
+    /// Audio language and subtitles, for whichever engine is playing.
+    private var languageMenu: some View {
+        Menu {
+            Section("Audio") {
+                if model.audioTracks.isEmpty { Text("Only one audio track") }
+                ForEach(model.audioTracks) { t in
+                    Button { model.selectAudio(t) } label: {
+                        if t.selected { Label(t.name, systemImage: "checkmark") } else { Text(t.name) }
+                    }
+                }
+            }
+            Section("Subtitles") {
+                Button { model.selectSubtitle(nil) } label: {
+                    if !model.subtitleTracks.contains(where: { $0.selected }) { Label("Off", systemImage: "checkmark") } else { Text("Off") }
+                }
+                ForEach(model.subtitleTracks) { t in
+                    Button { model.selectSubtitle(t) } label: {
+                        if t.selected { Label(t.name, systemImage: "checkmark") } else { Text(t.name) }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "captions.bubble").font(.title3)
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
+        }
+    }
+
     private var centerButtons: some View {
-        HStack(spacing: 44) {
+        HStack(spacing: 30) {
             if model.items.count > 1 {
                 Button { model.prev(); scheduleHide() } label: {
                     Image(systemName: model.isLive ? "chevron.up.circle" : "backward.end.fill").font(.title)
+                        .frame(width: 48, height: 48)
                 }.disabled(!model.canPrev).opacity(model.canPrev ? 1 : 0.35)
             }
-            if !model.isLive {
-                Button { model.seek(by: -Double(seekStep)); scheduleHide() } label: { Image(systemName: "gobackward.\(seekStep)").font(.title) }
+            Button { model.seek(by: -Double(seekStep)); scheduleHide() } label: {
+                Image(systemName: "gobackward.\(seekStep)").font(.title).frame(width: 48, height: 48)
             }
             Button { model.togglePlay(); scheduleHide() } label: {
                 Image(systemName: model.userPaused ? "play.fill" : "pause.fill").font(.system(size: 46))
                     .frame(width: 70, height: 70)
             }
-            if !model.isLive {
-                Button { model.seek(by: Double(seekStep)); scheduleHide() } label: { Image(systemName: "goforward.\(seekStep)").font(.title) }
+            Button { model.seek(by: Double(seekStep)); scheduleHide() } label: {
+                Image(systemName: "goforward.\(seekStep)").font(.title).frame(width: 48, height: 48)
             }
+            .disabled(model.isLive && model.currentLiveDelay < 1)
+            .opacity(model.isLive && model.currentLiveDelay < 1 ? 0.35 : 1)
             if model.items.count > 1 {
                 Button { model.next(); scheduleHide() } label: {
                     Image(systemName: model.isLive ? "chevron.down.circle" : "forward.end.fill").font(.title)
+                        .frame(width: 48, height: 48)
                 }.disabled(!model.canNext).opacity(model.canNext ? 1 : 0.35)
             }
         }
         .foregroundStyle(.white)
     }
 
+    @ViewBuilder private var liveBadge: some View {
+        let delay = model.currentLiveDelay
+        if delay >= 1 {
+            Button { model.goLive(); scheduleHide() } label: {
+                HStack(spacing: 6) {
+                    Text("-\(delay.clock)").font(.caption.monospacedDigit().bold())
+                    Text("GO LIVE").font(.caption.bold())
+                    Image(systemName: "forward.end.fill").font(.caption)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(Color.white.opacity(0.2), in: Capsule())
+            }
+        } else {
+            Text("LIVE").font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Color.red, in: RoundedRectangle(cornerRadius: 4))
+        }
+    }
+
     @ViewBuilder private var bottomBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             if model.isLive {
                 HStack(spacing: 10) {
-                    Text("LIVE").font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Color.red, in: RoundedRectangle(cornerRadius: 4))
+                    liveBadge
                     if let now = model.epg.first(where: { $0.isNow }) ?? model.epg.first {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(now.title).font(.subheadline.bold()).lineLimit(1)
@@ -316,6 +375,7 @@ struct PlayerScreen: View {
                                 ProgressView(value: min(max(f, 0), 1)).tint(Theme.accent).frame(maxWidth: 260)
                             }
                         }
+                        .layoutPriority(-1)
                         if let idx = model.epg.firstIndex(of: now), idx + 1 < model.epg.count {
                             let nx = model.epg[idx + 1]
                             Spacer()
@@ -323,6 +383,7 @@ struct PlayerScreen: View {
                                 Text("Next").font(.caption2).foregroundStyle(.white.opacity(0.6))
                                 Text(nx.title).font(.caption).lineLimit(1)
                             }
+                            .layoutPriority(-1)
                         }
                     }
                     Spacer()

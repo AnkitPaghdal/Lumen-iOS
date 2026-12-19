@@ -24,6 +24,13 @@ final class PlayerModel: ObservableObject {
     @Published var resumedFrom: Double?
     /// What the user asked for. Pause/play follows this, not the engine's guess.
     @Published var userPaused = false
+    /// Seconds the live picture is behind real time (after a pause or a jump back).
+    @Published var liveDelay: Double = 0
+    @Published var audioTracks: [MediaTrack] = []
+    @Published var subtitleTracks: [MediaTrack] = []
+    private var pauseStarted: Date?
+    private var lastTrackRefresh = Date.distantPast
+    private var recorded = false
 
     let items: [PlayItem]
     private(set) var engine: PlayerEngine?
@@ -86,6 +93,10 @@ final class PlayerModel: ObservableObject {
         userPaused = false
         buffering = false
         reconnects = 0
+        liveDelay = 0
+        pauseStarted = nil
+        recorded = false
+        audioTracks = []; subtitleTracks = []
         let it = items[i]
         if !isLive, !startOver, let saved = progress?.position(it.progressKey), saved.position > 20, saved.fraction < 0.95 {
             pendingSeek = saved.position
@@ -96,7 +107,8 @@ final class PlayerModel: ObservableObject {
                 let (url, fallback) = try await it.resolve()
                 guard it === self.item else { return }
                 let pref = PlayerEnginePref(rawValue: UserDefaults.standard.string(forKey: "playerEngine") ?? "") ?? .auto
-                let list = Self.attemptOrder(url: url, fallback: fallback, live: it.type == .live, pref: pref)
+                let livePiP = UserDefaults.standard.bool(forKey: "livePiP")
+                let list = Self.attemptOrder(url: url, fallback: fallback, live: it.type == .live && !livePiP, pref: pref)
                 // de-duplicate
                 var seen = Set<String>()
                 attempts = list.filter { seen.insert("\($0.0.absoluteString)|\($0.1.rawValue)").inserted }
@@ -166,6 +178,15 @@ final class PlayerModel: ObservableObject {
         engine?.setRate(rate)
         engine?.load(url, headers: headers)
         if fill { engine?.setFill(true) }
+        // Picture in picture starts by itself when the app goes to the background (Apple player only).
+        if let apple = engine as? AppleEngine, AVPictureInPictureController.isPictureInPictureSupported() {
+            if pipController == nil {
+                pipController = AVPictureInPictureController(playerLayer: apple.playerLayer)
+            }
+            pipController?.canStartPictureInPictureAutomaticallyFromInline = true
+        }
+        liveDelay = 0
+        pauseStarted = nil
         loadStarted = Date()
         lastTimeSeen = -1
         lastAdvance = Date()
@@ -211,6 +232,17 @@ final class PlayerModel: ObservableObject {
             lastAdvance = Date()
         }
         if e.isPlaying && e.kind == .apple { started = true }
+        if started && !recorded {
+            recorded = true
+            session?.recordLastPlayed(item)
+        }
+        if started && Date().timeIntervalSince(lastTrackRefresh) > 3 {
+            lastTrackRefresh = Date()
+            let a = e.audioTracks(), st = e.subtitleTracks()
+            if a != audioTracks { audioTracks = a }
+            if st != subtitleTracks { subtitleTracks = st }
+        }
+        if pauseStarted != nil { objectWillChange.send() }   // keeps the "behind live" counter moving
 
         if phase == .loading {
             if started {
@@ -252,6 +284,8 @@ final class PlayerModel: ObservableObject {
 
     private func reconnect() {
         reconnects += 1
+        liveDelay = 0
+        pauseStarted = nil
         showToast("Reconnecting…")
         startAttempt()
     }
@@ -262,24 +296,60 @@ final class PlayerModel: ObservableObject {
         guard let e = engine else { return }
         if userPaused {
             userPaused = false
-            if isLive && Date().timeIntervalSince(lastAdvance) > 30 {
-                // Live paused for a while: jump back to the live edge.
-                startAttempt()
-            } else {
-                e.play()
-                lastAdvance = Date()
-            }
+            if let p = pauseStarted { liveDelay += Date().timeIntervalSince(p) }
+            pauseStarted = nil
+            e.play()
+            lastAdvance = Date()
             if phase == .paused { phase = .playing }
         } else {
             userPaused = true
+            if isLive { pauseStarted = Date() }
             e.pause()
             if phase == .playing { phase = .paused }
             buffering = false
         }
     }
 
+    /// How far behind live the picture is right now, including a pause in progress.
+    var currentLiveDelay: Double {
+        liveDelay + (pauseStarted.map { Date().timeIntervalSince($0) } ?? 0)
+    }
+
+    /// Skip inside a delayed live stream. Going forward past live just syncs to live.
+    func liveJump(_ seconds: Double) {
+        guard isLive, let e = engine else { return }
+        if seconds > 0 && seconds >= currentLiveDelay - 1 { goLive(); return }
+        if userPaused { togglePlay() }
+        e.jump(by: seconds)
+        liveDelay = max(0, liveDelay - seconds)
+        lastAdvance = Date()
+    }
+
+    /// Back to the live edge: seek where the engine can, otherwise reopen the stream.
+    func goLive() {
+        guard let e = engine else { return }
+        userPaused = false
+        pauseStarted = nil
+        if !e.goLive() { startAttempt() }
+        liveDelay = 0
+        showToast("Live")
+    }
+
+    func selectAudio(_ t: MediaTrack) {
+        engine?.selectAudio(t.id)
+        lastTrackRefresh = .distantPast
+        showToast("Audio: \(t.name)")
+    }
+
+    func selectSubtitle(_ t: MediaTrack?) {
+        engine?.selectSubtitle(t?.id)
+        lastTrackRefresh = .distantPast
+        showToast(t.map { "Subtitles: \($0.name)" } ?? "Subtitles off")
+    }
+
     func seek(by delta: Double) {
-        guard !isLive, let e = engine else { return }
+        if isLive { liveJump(delta); return }
+        guard let e = engine else { return }
         let target = min(max(time + delta, 0), duration > 0 ? duration - 1 : time + delta)
         e.seek(to: target)
         time = target
