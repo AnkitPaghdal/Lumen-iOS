@@ -11,6 +11,9 @@ final class StalkerProvider: IPTVProvider {
     private var liveCache: [LiveChannel]?
     private var vodPages: [String: [VodItem]] = [:]
     private var seriesPages: [String: [SeriesItem]] = [:]
+    private var livePages: [String: [LiveChannel]] = [:]
+    /// Series that the portal lists inside VOD (older portals): id -> (cmd, episode numbers)
+    private var vodSeries: [String: (String, [Int])] = [:]
     private var loginTask: Task<AccountInfo, Error>?
     private var endpointKey: String { "stalker-endpoint-\(profile.id.uuidString)" }
 
@@ -32,15 +35,22 @@ final class StalkerProvider: IPTVProvider {
     }
     var deviceId: String { profile.deviceId.isEmpty ? Hashing.sha256Hex(mac) : profile.deviceId }
     var deviceId2: String { profile.deviceId2.isEmpty ? deviceId : profile.deviceId2 }
-    var signature: String { Hashing.sha256Hex(serial + mac) }
+    var signature: String {
+        if let s = profile.signature, !s.isEmpty { return s }
+        return Hashing.sha256Hex(serial + mac)
+    }
+    var model: String { (profile.stbModel?.isEmpty == false ? profile.stbModel : nil) ?? "MAG250" }
+    var agent: String { (profile.userAgent?.isEmpty == false ? profile.userAgent : nil) ?? Self.userAgent }
+    var tz: String { (profile.timezone?.isEmpty == false ? profile.timezone : nil) ?? TimeZone.current.identifier }
+    var lang: String { (profile.language?.isEmpty == false ? profile.language : nil) ?? "en" }
 
     private var headers: [String: String] {
         var h: [String: String] = [
-            "User-Agent": Self.userAgent,
-            "X-User-Agent": "Model: MAG250; Link: WiFi",
+            "User-Agent": agent,
+            "X-User-Agent": "Model: \(model); Link: WiFi",
             "Referer": base + "/c/",
             "Accept": "*/*",
-            "Cookie": "mac=\(mac.urlEncoded); stb_lang=en; timezone=\(TimeZone.current.identifier.urlEncoded)"
+            "Cookie": "mac=\(mac.urlEncoded); stb_lang=\(lang); timezone=\(tz.urlEncoded)"
         ]
         if !token.isEmpty { h["Authorization"] = "Bearer \(token)" }
         return h
@@ -63,6 +73,9 @@ final class StalkerProvider: IPTVProvider {
     private func findEndpoint() async throws {
         if endpoint != nil { return }
         var candidates = ["/portal.php", "/server/load.php", "/stalker_portal/server/load.php", "/c/portal.php"]
+        if let forced = profile.portalPath, !forced.isEmpty {
+            candidates = [forced.hasPrefix("/") ? forced : "/" + forced]
+        }
         // Try the path that worked last time first.
         if let saved = UserDefaults.standard.string(forKey: endpointKey), let i = candidates.firstIndex(of: saved) {
             candidates.remove(at: i)
@@ -101,16 +114,16 @@ final class StalkerProvider: IPTVProvider {
         endpoint = nil
         try await findEndpoint()
 
-        let metrics = "{\"mac\":\"\(mac)\",\"sn\":\"\(serial)\",\"type\":\"STB\",\"model\":\"MAG250\",\"uid\":\"\(deviceId)\",\"random\":\"\"}"
+        let metrics = "{\"mac\":\"\(mac)\",\"sn\":\"\(serial)\",\"type\":\"STB\",\"model\":\"\(model)\",\"uid\":\"\(deviceId)\",\"random\":\"\"}"
         var lastStatus = 0
         for attempt in 0..<4 {
             let ts = String(Int(Date().timeIntervalSince1970))  // seconds — ms triggers "Time out of sync"
             let params: [(String, String)] = [
                 ("type", "stb"), ("action", "get_profile"), ("hd", "1"),
                 ("ver", "ImageDescription: 0.2.18-r23-250; ImageDate: Thu Sep 13 11:31:16 EEST 2018; PORTAL version: 5.6.2; API Version: JS API version: 343; STB API version: 146; Player Engine version: 0x58c"),
-                ("num_banks", "2"), ("sn", serial), ("stb_type", "MAG250"), ("client_type", "STB"),
-                ("image_version", "220"), ("video_out", "hdmi"), ("device_id", deviceId), ("device_id2", deviceId2),
-                ("signature", signature), ("auth_second_step", attempt == 0 ? "0" : "1"), ("hw_version", "1.7-BD-00"),
+                ("num_banks", "2"), ("sn", serial), ("stb_type", model), ("client_type", "STB"),
+                ("image_version", profile.imageVersion ?? "220"), ("video_out", "hdmi"), ("device_id", deviceId), ("device_id2", deviceId2),
+                ("signature", signature), ("auth_second_step", attempt == 0 ? "0" : "1"), ("hw_version", profile.hwVersion ?? "1.7-BD-00"),
                 ("not_valid_token", "0"), ("metrics", metrics), ("hw_version_2", String(Hashing.sha256Hex(mac).lowercased().prefix(40))),
                 ("timestamp", ts), ("api_signature", "262"), ("prehash", "")
             ]
@@ -120,7 +133,7 @@ final class StalkerProvider: IPTVProvider {
             lastStatus = status
             if status == 2 {
                 // "Authentication request" — portal may want a second step; retry shortly.
-                try? await Task.sleep(nanoseconds: 600_000_000)
+                try? await Task.sleep(nanoseconds: 300_000_000)
                 continue
             }
             if status != 0, let blocked = js?.str("block_msg") ?? js?.str("msg") {
@@ -174,6 +187,21 @@ final class StalkerProvider: IPTVProvider {
 
     func liveChannels(category: String?) async throws -> [LiveChannel] {
         try await ensure()
+        // One category: ask the portal for just that genre, page by page in parallel. This is far
+        // quicker than downloading every channel on big portals.
+        if let category, liveCache == nil {
+            if let c = livePages[category] { return c }
+            let data = try await orderedList(type: "itv", extra: [("genre", category), ("fav", "0"), ("hd", "0")],
+                                             maxPages: 60, sort: "number")
+            let list: [LiveChannel] = data.compactMap { d in
+                guard let id = d.str("id"), let cmd = d.str("cmd") else { return nil }
+                return LiveChannel(id: id, name: d.str("name") ?? "Channel", number: d.int("number"),
+                                   logo: abs(d.str("logo")), categoryId: d.str("tv_genre_id") ?? category,
+                                   epgId: d.str("xmltv_id"), source: cmd, hasArchive: d.bool("tv_archive"))
+            }
+            livePages[category] = list
+            return list
+        }
         if liveCache == nil {
             let js = try await call([("type", "itv"), ("action", "get_all_channels")]) as? [String: Any]
             let data = js?.arr("data") ?? []
@@ -222,10 +250,10 @@ final class StalkerProvider: IPTVProvider {
     func vodCategories() async throws -> [MediaCategory] { try await genres("vod", action: "get_categories") }
 
     /// Page 1 tells us how many pages exist; the rest are fetched in parallel, 6 at a time.
-    private func orderedList(type: String, extra: [(String, String)], maxPages: Int) async throws -> [[String: Any]] {
+    private func orderedList(type: String, extra: [(String, String)], maxPages: Int, sort: String = "added") async throws -> [[String: Any]] {
         try await ensure()
         func page(_ n: Int) async throws -> [String: Any]? {
-            try await call([("type", type), ("action", "get_ordered_list"), ("sortby", "added"), ("p", String(n))] + extra) as? [String: Any]
+            try await call([("type", type), ("action", "get_ordered_list"), ("sortby", sort), ("p", String(n))] + extra) as? [String: Any]
         }
         let first = try await page(1)
         var out = first?.arr("data") ?? []
@@ -247,11 +275,11 @@ final class StalkerProvider: IPTVProvider {
         return out
     }
 
-    func vodItems(category: String?) async throws -> [VodItem] {
-        let key = category ?? "*"
-        if let c = vodPages[key] { return c }
-        let data = try await orderedList(type: "vod", extra: [("category", key), ("genre", key)], maxPages: category == nil ? 6 : 25)
-        let items: [VodItem] = data.compactMap { d in
+    private static let vodParams: [(String, String)] = [("movie_id", "0"), ("season_id", "0"), ("episode_id", "0"),
+                                                         ("row", "0"), ("fav", "0"), ("hd", "0"), ("not_ended", "0")]
+
+    private func mapVod(_ data: [[String: Any]], category: String?) -> [VodItem] {
+        data.compactMap { d in
             guard let id = d.str("id"), let cmd = d.str("cmd") else { return nil }
             if d.bool("is_series") { return nil }
             return VodItem(id: id, name: d.str("name") ?? "Movie", poster: abs(d.str("screenshot_uri")),
@@ -260,8 +288,27 @@ final class StalkerProvider: IPTVProvider {
                            added: d.str("added").flatMap { Self.dateFormatter.date(from: $0) },
                            containerExtension: nil, source: cmd)
         }
+    }
+
+    func vodItems(category: String?) async throws -> [VodItem] {
+        let key = category ?? "*"
+        if let c = vodPages[key] { return c }
+        let data = try await orderedList(type: "vod", extra: [("category", key)] + Self.vodParams, maxPages: category == nil ? 4 : 30)
+        var items = mapVod(data, category: category)
+        if category == nil && items.isEmpty {
+            // Portal doesn't support "all": combine the first page of the first few categories instead.
+            let cats = Array(((try? await vodCategories()) ?? []).prefix(4))
+            for c in cats { items += (try? await vodItems(category: c.id).prefix(20)).map(Array.init) ?? [] }
+        }
         vodPages[key] = items
         return items
+    }
+
+    func searchVod(_ q: String) async throws -> [VodItem] {
+        let data = try await orderedList(type: "vod", extra: [("category", "*"), ("search", q)] + Self.vodParams, maxPages: 3)
+        let items = mapVod(data, category: nil)
+        if !items.isEmpty { return items }
+        return (vodPages["*"] ?? []).filter { $0.name.localizedCaseInsensitiveContains(q) }
     }
 
     func vodDetail(_ item: VodItem) async throws -> VodDetail {
@@ -271,38 +318,93 @@ final class StalkerProvider: IPTVProvider {
     func resolve(vod: VodItem) async throws -> URL { try await createLink(type: "vod", cmd: vod.source) }
 
     // MARK: Series
+    private var seriesViaVod = false
+
     func seriesCategories() async throws -> [MediaCategory] {
-        (try? await genres("series", action: "get_categories")) ?? []
+        let cats = (try? await genres("series", action: "get_categories")) ?? []
+        if !cats.isEmpty { return cats }
+        // Older portals keep series inside VOD.
+        seriesViaVod = true
+        return (try? await vodCategories()) ?? []
+    }
+
+    private func mapSeries(_ data: [[String: Any]], category: String?, fromVod: Bool) -> [SeriesItem] {
+        data.compactMap { d in
+            guard let id = d.str("id") else { return nil }
+            if fromVod {
+                guard d.bool("is_series"), let cmd = d.str("cmd") else { return nil }
+                let nums: [Int] = (d["series"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue ?? Int("\($0)") } ?? []
+                vodSeries[id] = (cmd, nums)
+            }
+            return SeriesItem(id: fromVod ? "vod:" + id : id, name: d.str("name") ?? "Series", poster: abs(d.str("screenshot_uri")),
+                              categoryId: d.str("category_id") ?? category, rating: d.dbl("rating_imdb"),
+                              year: d.str("year"), plot: d.str("description"),
+                              added: d.str("added").flatMap { Self.dateFormatter.date(from: $0) })
+        }
     }
 
     func series(category: String?) async throws -> [SeriesItem] {
         let key = category ?? "*"
         if let c = seriesPages[key] { return c }
-        let data = try await orderedList(type: "series", extra: [("category", key)], maxPages: category == nil ? 6 : 25)
-        let items: [SeriesItem] = data.compactMap { d in
-            guard let id = d.str("id") else { return nil }
-            return SeriesItem(id: id, name: d.str("name") ?? "Series", poster: abs(d.str("screenshot_uri")),
-                              categoryId: d.str("category_id") ?? category, rating: d.dbl("rating_imdb"),
-                              year: d.str("year"), plot: d.str("description"),
-                              added: d.str("added").flatMap { Self.dateFormatter.date(from: $0) })
+        var items: [SeriesItem] = []
+        if !seriesViaVod {
+            let data = (try? await orderedList(type: "series", extra: [("category", key)] + Self.vodParams, maxPages: category == nil ? 4 : 30)) ?? []
+            items = mapSeries(data, category: category, fromVod: false)
+        }
+        if items.isEmpty {
+            let data = try await orderedList(type: "vod", extra: [("category", key)] + Self.vodParams, maxPages: category == nil ? 4 : 30)
+            items = mapSeries(data, category: category, fromVod: true)
         }
         seriesPages[key] = items
         return items
     }
 
+    func searchSeries(_ q: String) async throws -> [SeriesItem] {
+        let data = (try? await orderedList(type: "series", extra: [("category", "*"), ("search", q)] + Self.vodParams, maxPages: 3)) ?? []
+        var items = mapSeries(data, category: nil, fromVod: false)
+        if items.isEmpty {
+            let v = (try? await orderedList(type: "vod", extra: [("category", "*"), ("search", q)] + Self.vodParams, maxPages: 3)) ?? []
+            items = mapSeries(v, category: nil, fromVod: true)
+        }
+        return items
+    }
+
     func seriesDetail(_ s: SeriesItem) async throws -> SeriesDetail {
-        let data = try await orderedList(type: "series", extra: [("movie_id", s.id), ("season_id", "0"), ("episode_id", "0")], maxPages: 10)
         var seasons: [Int: [Episode]] = [:]
+        if s.id.hasPrefix("vod:") {
+            let id = String(s.id.dropFirst(4))
+            if let (cmd, nums) = vodSeries[id] {
+                seasons[1] = nums.map { n in
+                    Episode(id: "\(id)-\(n)", title: "Episode \(n)", season: 1, number: n,
+                            plot: nil, still: s.poster, durationSecs: nil, source: "\(cmd)|\(n)")
+                }
+            }
+            return SeriesDetail(series: s, seasons: seasons)
+        }
+        let data = try await orderedList(type: "series", extra: [("movie_id", s.id), ("season_id", "0"), ("episode_id", "0")], maxPages: 10)
         for (idx, d) in data.enumerated() {
-            guard let cmd = d.str("cmd") else { continue }
             let seasonNum = d.int("season_number") ?? Self.firstNumber(in: d.str("name")) ?? (idx + 1)
             let nums: [Int] = (d["series"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue ?? Int("\($0)") } ?? []
-            for n in nums {
-                seasons[seasonNum, default: []].append(
-                    Episode(id: "\(d.str("id") ?? "\(seasonNum)")-\(n)", title: "Episode \(n)", season: seasonNum, number: n,
-                            plot: nil, still: nil, durationSecs: nil, source: "\(cmd)|\(n)"))
+            if let cmd = d.str("cmd"), !nums.isEmpty {
+                for n in nums {
+                    seasons[seasonNum, default: []].append(
+                        Episode(id: "\(d.str("id") ?? "\(seasonNum)")-\(n)", title: "Episode \(n)", season: seasonNum, number: n,
+                                plot: nil, still: nil, durationSecs: nil, source: "\(cmd)|\(n)"))
+                }
+            } else if let seasonId = d.str("id") {
+                // Newer portals: ask for the season's own episode list.
+                let eps = (try? await orderedList(type: "series", extra: [("movie_id", s.id), ("season_id", seasonId), ("episode_id", "0")], maxPages: 10)) ?? []
+                for (j, e) in eps.enumerated() {
+                    guard let cmd = e.str("cmd") else { continue }
+                    let n = e.int("series_number") ?? Self.firstNumber(in: e.str("name")) ?? (j + 1)
+                    seasons[seasonNum, default: []].append(
+                        Episode(id: e.str("id") ?? "\(seasonId)-\(n)", title: e.str("name") ?? "Episode \(n)", season: seasonNum,
+                                number: n, plot: e.str("description"), still: abs(e.str("screenshot_uri")), durationSecs: nil,
+                                source: "\(cmd)|"))
+                }
             }
         }
+        for k in seasons.keys { seasons[k]?.sort { $0.number < $1.number } }
         return SeriesDetail(series: s, seasons: seasons)
     }
 
