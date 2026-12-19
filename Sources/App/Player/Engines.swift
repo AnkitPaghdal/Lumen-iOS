@@ -166,7 +166,7 @@ final class VLCEngine: PlayerEngine {
     var currentTime: Double { Double(player.time.intValue) / 1000 }
     var duration: Double { Double(player.media?.length.intValue ?? 0) / 1000 }
     var isPlaying: Bool {
-        let p = player.isPlaying && player.state != .buffering && player.state != .opening
+        let p = player.isPlaying
         if p && player.time.intValue > 0 { hasStarted = true }
         return p
     }
