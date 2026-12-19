@@ -107,8 +107,7 @@ final class PlayerModel: ObservableObject {
                 let (url, fallback) = try await it.resolve()
                 guard it === self.item else { return }
                 let pref = PlayerEnginePref(rawValue: UserDefaults.standard.string(forKey: "playerEngine") ?? "") ?? .auto
-                let livePiP = UserDefaults.standard.bool(forKey: "livePiP")
-                let list = Self.attemptOrder(url: url, fallback: fallback, live: it.type == .live && !livePiP, pref: pref)
+                let list = Self.attemptOrder(url: url, fallback: fallback, live: it.type == .live, pref: pref)
                 // de-duplicate
                 var seen = Set<String>()
                 attempts = list.filter { seen.insert("\($0.0.absoluteString)|\($0.1.rawValue)").inserted }
@@ -127,8 +126,8 @@ final class PlayerModel: ObservableObject {
         }
     }
 
-    /// Live TV: VLC first (MPEG-TS preferred), Apple player as the fallback.
-    /// Movies/series: the engine that suits the file, then the other one.
+    /// Live TV: Apple's player first (HLS preferred, picture in picture works), VLC as the fallback.
+    /// Movies and series: VLC first (plays MKV, AVI and most codecs), Apple's player as the fallback.
     static func attemptOrder(url: URL, fallback: URL?, live: Bool, pref: PlayerEnginePref) -> [(URL, EngineKind)] {
         let urls = [url] + (fallback.map { [$0] } ?? [])
         let isHLS: (URL) -> Bool = { $0.absoluteString.lowercased().contains(".m3u8") }
@@ -141,19 +140,11 @@ final class PlayerModel: ObservableObject {
             list = urls.map { ($0, .vlc) }
         default:
             if live {
-                if vlc { list += urls.sorted { !isHLS($0) && isHLS($1) }.map { ($0, .vlc) } }
                 list += urls.sorted { isHLS($0) && !isHLS($1) }.map { ($0, .apple) }
+                if vlc { list += urls.sorted { !isHLS($0) && isHLS($1) }.map { ($0, .vlc) } }
             } else {
-                for u in urls {
-                    let first = EngineFactory.preferred(for: u, pref: .auto)
-                    list.append((u, first))
-                }
-                if vlc {
-                    for u in urls {
-                        let first = EngineFactory.preferred(for: u, pref: .auto)
-                        list.append((u, first == .apple ? .vlc : .apple))
-                    }
-                }
+                if vlc { list += urls.map { ($0, .vlc) } }
+                list += urls.map { ($0, .apple) }
             }
         }
         var seen = Set<String>()

@@ -83,7 +83,6 @@ struct SettingsView: View {
     @AppStorage("liveFormat") var liveFormat: String = LiveFormatPref.hls.rawValue
     @AppStorage("autoplayNext") var autoplayNext = true
     @AppStorage("seekStep") var seekStep = 10
-    @AppStorage("livePiP") var livePiP = false
     @Environment(\.dismiss) var dismiss
     @State var editing: Profile?
     @State var switchingId: UUID?
@@ -139,9 +138,8 @@ struct SettingsView: View {
                         ForEach([5, 10, 15, 30], id: \.self) { Text("\($0) seconds").tag($0) }
                     }
                     Toggle("Autoplay next episode", isOn: $autoplayNext)
-                    Toggle("Picture in picture for Live TV", isOn: $livePiP)
                 } header: { Text("Playback") } footer: {
-                    Text("Live TV plays with VLC first and switches to Apple's player if VLC can't open the stream. Picture in picture (when you go to the Home Screen) only works with Apple's player, so turning it on for Live TV makes Live TV try Apple's player first. Movies use Apple's player for HLS and MP4 and VLC for MKV and other formats.")
+                    Text("Automatic: Live TV uses Apple's player (picture in picture works) and switches to VLC if a channel won't open. Movies and series use VLC (plays MKV, AVI and most formats) and switch to Apple's player if needed.")
                 }
                 Section("Storage") {
                     Button("Clear image cache") {

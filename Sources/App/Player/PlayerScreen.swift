@@ -40,6 +40,10 @@ struct PlayerScreen: View {
     /// true when this screen created the model (movies, series); false for the live preview's full screen.
     let owns: Bool
     var onClose: (() -> Void)? = nil
+    /// false when the Live TV screen draws the video itself (so it never has to move between views)
+    var showsVideo = true
+    /// Movies and series turn to landscape; Live TV stays as the phone is held.
+    var rotates = true
     @EnvironmentObject var session: Session
     @EnvironmentObject var progress: ProgressStore
     @StateObject var model: PlayerModel
@@ -64,15 +68,19 @@ struct PlayerScreen: View {
     init(model: PlayerModel, onClose: @escaping () -> Void) {
         owns = false
         self.onClose = onClose
+        showsVideo = false
+        rotates = false
         _model = StateObject(wrappedValue: model)
     }
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                Color.black.ignoresSafeArea()
-                EngineSurface(engineView: model.engine?.view, version: model.engineVersion)
-                    .ignoresSafeArea()
+                if showsVideo {
+                    Color.black.ignoresSafeArea()
+                    EngineSurface(engineView: model.engine?.view, version: model.engineVersion)
+                        .ignoresSafeArea()
+                }
 
                 gestureLayer(geo.size)
 
@@ -129,13 +137,13 @@ struct PlayerScreen: View {
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             if owns { model.start(session: session, progress: progress) }
-            Orientation.apply(.allButUpsideDown, rotateTo: .landscape)
+            if rotates { Orientation.apply(.allButUpsideDown, rotateTo: .landscape) }
             scheduleHide()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             if owns { model.shutdown() }
-            Orientation.apply(.allButUpsideDown, rotateTo: .portrait)
+            if rotates { Orientation.apply(.allButUpsideDown, rotateTo: .portrait) }
         }
     }
 

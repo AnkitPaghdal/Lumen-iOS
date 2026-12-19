@@ -247,7 +247,33 @@ final class StalkerProvider: IPTVProvider {
     func resolve(live: LiveChannel) async throws -> URL { try await createLink(type: "itv", cmd: live.source) }
 
     // MARK: VOD
-    func vodCategories() async throws -> [MediaCategory] { try await genres("vod", action: "get_categories") }
+    private var rawVodCats: [MediaCategory]?
+    /// VOD categories that look like series when the portal has no separate series section.
+    private var seriesCatIds: Set<String> = []
+
+    static let seriesWords = try? NSRegularExpression(
+        pattern: "series|serie\\b|seasons?|episod|tv ?shows?|\\bshows?\\b|dizi|novela|kdrama|k-drama|anime",
+        options: [.caseInsensitive])
+
+    static func looksLikeSeries(_ name: String) -> Bool {
+        let r = NSRange(location: 0, length: (name as NSString).length)
+        return seriesWords?.firstMatch(in: name, range: r) != nil
+    }
+
+    private func allVodCategories() async throws -> [MediaCategory] {
+        if let c = rawVodCats { return c }
+        let c = try await genres("vod", action: "get_categories")
+        rawVodCats = c
+        return c
+    }
+
+    /// Movies only: series-looking categories go to the Series tab when the portal mixes them in VOD.
+    func vodCategories() async throws -> [MediaCategory] {
+        let all = try await allVodCategories()
+        _ = try? await seriesCategories()
+        guard seriesViaVod, !seriesCatIds.isEmpty else { return all }
+        return all.filter { !seriesCatIds.contains($0.id) }
+    }
 
     /// Page 1 tells us how many pages exist; the rest are fetched in parallel, 6 at a time.
     private func orderedList(type: String, extra: [(String, String)], maxPages: Int, sort: String = "added") async throws -> [[String: Any]] {
@@ -295,6 +321,9 @@ final class StalkerProvider: IPTVProvider {
         if let c = vodPages[key] { return c }
         let data = try await orderedList(type: "vod", extra: [("category", key)] + Self.vodParams, maxPages: category == nil ? 4 : 30)
         var items = mapVod(data, category: category)
+        if category == nil && !seriesCatIds.isEmpty {
+            items = items.filter { !seriesCatIds.contains($0.categoryId ?? "") }
+        }
         if category == nil && items.isEmpty {
             // Portal doesn't support "all": combine the first page of the first few categories instead.
             let cats = Array(((try? await vodCategories()) ?? []).prefix(4))
@@ -306,7 +335,7 @@ final class StalkerProvider: IPTVProvider {
 
     func searchVod(_ q: String) async throws -> [VodItem] {
         let data = try await orderedList(type: "vod", extra: [("category", "*"), ("search", q)] + Self.vodParams, maxPages: 3)
-        let items = mapVod(data, category: nil)
+        let items = searchVodFiltered(mapVod(data, category: nil))
         if !items.isEmpty { return items }
         return (vodPages["*"] ?? []).filter { $0.name.localizedCaseInsensitiveContains(q) }
     }
@@ -319,39 +348,90 @@ final class StalkerProvider: IPTVProvider {
 
     // MARK: Series
     private var seriesViaVod = false
+    private var seriesCatsLoaded: [MediaCategory]?
+    /// Episodes grouped from plain VOD items named like "Show S01E02": series id -> episodes
+    private var groupedEpisodes: [String: [Episode]] = [:]
 
     func seriesCategories() async throws -> [MediaCategory] {
+        if let c = seriesCatsLoaded { return c }
         let cats = (try? await genres("series", action: "get_categories")) ?? []
-        if !cats.isEmpty { return cats }
-        // Older portals keep series inside VOD.
+        if !cats.isEmpty { seriesCatsLoaded = cats; return cats }
+        // No series section: this portal keeps series inside VOD. Use the VOD categories whose names
+        // look like series; if none do, offer all of them and keep only items marked as series.
         seriesViaVod = true
-        return (try? await vodCategories()) ?? []
+        let vod = (try? await allVodCategories()) ?? []
+        let named = vod.filter { Self.looksLikeSeries($0.name) }
+        seriesCatIds = Set(named.map(\.id))
+        let result = named.isEmpty ? vod : named
+        seriesCatsLoaded = result
+        return result
+    }
+
+    private static let seRegex = try? NSRegularExpression(
+        pattern: "^(.*?)[\\s._-]*(?:[Ss](\\d{1,2})\\s*[Ee](\\d{1,3})|(\\d{1,2})x(\\d{1,3})|[Ss]eason\\s*(\\d{1,2}).*?[Ee]p(?:isode)?\\s*(\\d{1,3}))")
+
+    /// Splits "Show S01E02" into (show, season, episode).
+    static func episodeInfo(_ name: String) -> (String, Int, Int)? {
+        let ns = name as NSString
+        guard let m = seRegex?.firstMatch(in: name, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        func g(_ i: Int) -> String? { m.range(at: i).location == NSNotFound ? nil : ns.substring(with: m.range(at: i)) }
+        let show = (g(1) ?? "").trimmingCharacters(in: CharacterSet(charactersIn: " -_.|:"))
+        let season = Int(g(2) ?? g(4) ?? g(6) ?? "1") ?? 1
+        let ep = Int(g(3) ?? g(5) ?? g(7) ?? "1") ?? 1
+        return (show.isEmpty ? name : show, season, ep)
     }
 
     private func mapSeries(_ data: [[String: Any]], category: String?, fromVod: Bool) -> [SeriesItem] {
-        data.compactMap { d in
-            guard let id = d.str("id") else { return nil }
-            if fromVod {
-                guard d.bool("is_series"), let cmd = d.str("cmd") else { return nil }
+        var out: [SeriesItem] = []
+        var groups: [String: Int] = [:]
+        let inSeriesCat = category.map { seriesCatIds.contains($0) } ?? false
+        for d in data {
+            guard let id = d.str("id") else { continue }
+            let poster = abs(d.str("screenshot_uri"))
+            let added = d.str("added").flatMap { Self.dateFormatter.date(from: $0) }
+            if !fromVod {
+                out.append(SeriesItem(id: id, name: d.str("name") ?? "Series", poster: poster,
+                                      categoryId: d.str("category_id") ?? category, rating: d.dbl("rating_imdb"),
+                                      year: d.str("year"), plot: d.str("description"), added: added))
+                continue
+            }
+            guard let cmd = d.str("cmd") else { continue }
+            let name = d.str("name") ?? "Series"
+            if d.bool("is_series") {
                 let nums: [Int] = (d["series"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue ?? Int("\($0)") } ?? []
                 vodSeries[id] = (cmd, nums)
+                out.append(SeriesItem(id: "vod:" + id, name: name, poster: poster, categoryId: d.str("category_id") ?? category,
+                                      rating: d.dbl("rating_imdb"), year: d.str("year"), plot: d.str("description"), added: added))
+            } else if inSeriesCat {
+                // A plain VOD item inside a series category: group episodes of the same show together.
+                let (show, season, ep) = Self.episodeInfo(name) ?? (name, 1, 1)
+                let key = "grp:\(category ?? "")|\(show.lowercased())"
+                let episode = Episode(id: id, title: name, season: season, number: ep, plot: d.str("description"),
+                                      still: poster, durationSecs: nil, source: "\(cmd)|")
+                if groupedEpisodes[key] == nil || groups[key] == nil {
+                    groupedEpisodes[key] = []
+                    groups[key] = out.count
+                    out.append(SeriesItem(id: key, name: show, poster: poster, categoryId: category,
+                                          rating: d.dbl("rating_imdb"), year: d.str("year"), plot: d.str("description"), added: added))
+                }
+                groupedEpisodes[key]?.append(episode)
             }
-            return SeriesItem(id: fromVod ? "vod:" + id : id, name: d.str("name") ?? "Series", poster: abs(d.str("screenshot_uri")),
-                              categoryId: d.str("category_id") ?? category, rating: d.dbl("rating_imdb"),
-                              year: d.str("year"), plot: d.str("description"),
-                              added: d.str("added").flatMap { Self.dateFormatter.date(from: $0) })
         }
+        return out
     }
 
     func series(category: String?) async throws -> [SeriesItem] {
         let key = category ?? "*"
         if let c = seriesPages[key] { return c }
+        _ = try? await seriesCategories()
         var items: [SeriesItem] = []
         if !seriesViaVod {
             let data = (try? await orderedList(type: "series", extra: [("category", key)] + Self.vodParams, maxPages: category == nil ? 4 : 30)) ?? []
             items = mapSeries(data, category: category, fromVod: false)
-        }
-        if items.isEmpty {
+        } else if category == nil && !seriesCatIds.isEmpty {
+            // "All series": the first few series categories together.
+            for c in (seriesCatsLoaded ?? []).prefix(4) { items += ((try? await series(category: c.id)) ?? []).prefix(30) }
+        } else {
             let data = try await orderedList(type: "vod", extra: [("category", key)] + Self.vodParams, maxPages: category == nil ? 4 : 30)
             items = mapSeries(data, category: category, fromVod: true)
         }
@@ -360,23 +440,46 @@ final class StalkerProvider: IPTVProvider {
     }
 
     func searchSeries(_ q: String) async throws -> [SeriesItem] {
-        let data = (try? await orderedList(type: "series", extra: [("category", "*"), ("search", q)] + Self.vodParams, maxPages: 3)) ?? []
-        var items = mapSeries(data, category: nil, fromVod: false)
+        _ = try? await seriesCategories()
+        var items: [SeriesItem] = []
+        if !seriesViaVod {
+            let data = (try? await orderedList(type: "series", extra: [("category", "*"), ("search", q)] + Self.vodParams, maxPages: 3)) ?? []
+            items = mapSeries(data, category: nil, fromVod: false)
+        }
         if items.isEmpty {
             let v = (try? await orderedList(type: "vod", extra: [("category", "*"), ("search", q)] + Self.vodParams, maxPages: 3)) ?? []
             items = mapSeries(v, category: nil, fromVod: true)
+            // Plain items from series categories, grouped by show.
+            let fromCats = v.filter { seriesCatIds.contains($0.str("category_id") ?? "") }
+            var byCat: [String: [[String: Any]]] = [:]
+            for d in fromCats { byCat[d.str("category_id") ?? "", default: []].append(d) }
+            for (c, list) in byCat { items += mapSeries(list.filter { !$0.bool("is_series") }, category: c, fromVod: true) }
         }
         return items
     }
 
+    func searchVodFiltered(_ items: [VodItem]) -> [VodItem] {
+        seriesCatIds.isEmpty ? items : items.filter { !seriesCatIds.contains($0.categoryId ?? "") }
+    }
+
     func seriesDetail(_ s: SeriesItem) async throws -> SeriesDetail {
         var seasons: [Int: [Episode]] = [:]
+        if s.id.hasPrefix("grp:") {
+            for e in groupedEpisodes[s.id] ?? [] { seasons[e.season, default: []].append(e) }
+            for k in seasons.keys { seasons[k]?.sort { $0.number < $1.number } }
+            return SeriesDetail(series: s, seasons: seasons)
+        }
         if s.id.hasPrefix("vod:") {
             let id = String(s.id.dropFirst(4))
             if let (cmd, nums) = vodSeries[id] {
-                seasons[1] = nums.map { n in
-                    Episode(id: "\(id)-\(n)", title: "Episode \(n)", season: 1, number: n,
-                            plot: nil, still: s.poster, durationSecs: nil, source: "\(cmd)|\(n)")
+                if nums.isEmpty {
+                    seasons[1] = [Episode(id: id, title: s.name, season: 1, number: 1, plot: s.plot, still: s.poster,
+                                          durationSecs: nil, source: "\(cmd)|")]
+                } else {
+                    seasons[1] = nums.map { n in
+                        Episode(id: "\(id)-\(n)", title: "Episode \(n)", season: 1, number: n,
+                                plot: nil, still: s.poster, durationSecs: nil, source: "\(cmd)|\(n)")
+                    }
                 }
             }
             return SeriesDetail(series: s, seasons: seasons)
