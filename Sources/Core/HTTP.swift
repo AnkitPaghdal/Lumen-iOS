@@ -139,3 +139,35 @@ enum SHA256Pure {
         return h.flatMap { v in [UInt8(v >> 24), UInt8((v >> 16) & 0xff), UInt8((v >> 8) & 0xff), UInt8(v & 0xff)] }
     }
 }
+
+/// Small lock-protected box for state shared between parallel requests.
+final class Locked<T> {
+    private var value: T
+    private let lock = NSLock()
+    init(_ v: T) { value = v }
+    @discardableResult
+    func with<R>(_ body: (inout T) throws -> R) rethrows -> R {
+        lock.lock(); defer { lock.unlock() }
+        return try body(&value)
+    }
+}
+
+/// Headers that image requests to a portal host must carry (Stalker posters need the session cookie and token).
+enum ImageHeaders {
+    private static let table = Locked([String: [String: String]]())
+    static func set(host: String, _ headers: [String: String]) { table.with { $0[host.lowercased()] = headers } }
+    static func headers(for url: URL) -> [String: String] {
+        guard let h = url.host?.lowercased() else { return [:] }
+        return table.with { $0[h] } ?? [:]
+    }
+
+    /// Posters: up to 24 connections per host, with a disk cache.
+    static let session: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.httpMaximumConnectionsPerHost = 24
+        c.timeoutIntervalForRequest = 20
+        c.requestCachePolicy = .returnCacheDataElseLoad
+        c.urlCache = URLCache(memoryCapacity: 30 * 1024 * 1024, diskCapacity: 300 * 1024 * 1024, diskPath: "lumen-images")
+        return URLSession(configuration: c)
+    }()
+}

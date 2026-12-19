@@ -322,7 +322,7 @@ struct PlayerScreen: View {
 
     private var centerButtons: some View {
         HStack(spacing: 30) {
-            if model.items.count > 1 {
+            if model.items.count > 1 && (model.isLive || model.canPrev) {
                 Button { model.prev(); scheduleHide() } label: {
                     Image(systemName: model.isLive ? "chevron.up.circle" : "backward.end.fill").font(.title)
                         .frame(width: 48, height: 48)
@@ -340,7 +340,7 @@ struct PlayerScreen: View {
             }
             .disabled(model.isLive && model.currentLiveDelay < 1)
             .opacity(model.isLive && model.currentLiveDelay < 1 ? 0.35 : 1)
-            if model.items.count > 1 {
+            if model.items.count > 1 && (model.isLive || model.canNext) {
                 Button { model.next(); scheduleHide() } label: {
                     Image(systemName: model.isLive ? "chevron.down.circle" : "forward.end.fill").font(.title)
                         .frame(width: 48, height: 48)
