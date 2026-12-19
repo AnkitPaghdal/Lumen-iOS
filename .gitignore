@@ -1,0 +1,7 @@
+Lumen.xcodeproj/
+Lumen.xcworkspace/
+Pods/
+Podfile.lock
+build/
+Resources/Info.plist
+Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png
