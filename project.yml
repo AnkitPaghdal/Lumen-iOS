@@ -43,6 +43,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        NSCameraUsageDescription: Lumen uses the camera to scan a profile QR code shared from another Lumen app.
         NSLocalNetworkUsageDescription: Lumen connects to IPTV servers on your local network if your provider uses one.
     settings:
       base:

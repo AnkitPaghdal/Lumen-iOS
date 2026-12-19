@@ -39,17 +39,96 @@ struct LumenApp: App {
 
 struct RootView: View {
     @EnvironmentObject var session: Session
+    @EnvironmentObject var store: ProfileStore
+    @State var launchDone = false
 
     var body: some View {
         Group {
             if session.provider != nil {
-                MainTabView()
+                if session.libraryReady { MainTabView() } else { LibraryCheckView() }
+            } else if !launchDone {
+                LaunchView(name: store.profiles.first { $0.id.uuidString == store.lastProfileId }?.name)
             } else {
                 ProfilesView()
             }
         }
+        .task {
+            // Reopen the profile used last time, so the profile list only shows when asked for.
+            guard !launchDone else { return }
+            if let p = store.profiles.first(where: { $0.id.uuidString == store.lastProfileId }) {
+                _ = await session.connect(p, secret: store.secret(for: p))
+            }
+            launchDone = true
+        }
         .fullScreenCover(item: $session.player) { req in
             PlayerScreen(request: req)
+        }
+    }
+}
+
+struct LaunchView: View {
+    let name: String?
+    var body: some View {
+        VStack(spacing: 14) {
+            Text("Lumen").font(.system(size: 52, weight: .black)).foregroundStyle(Theme.gradient)
+            if let name { Text("Opening \(name)…").foregroundStyle(.secondary) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.bg.ignoresSafeArea())
+    }
+}
+
+/// Shown after connecting: asks the server for every section at once and shows what came back.
+struct LibraryCheckView: View {
+    @EnvironmentObject var session: Session
+    @State var showSkip = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Spacer()
+            Text(session.profile?.name ?? "Loading").font(.largeTitle.bold())
+            Text("Checking what your provider offers…").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(session.steps) { step in
+                    HStack(spacing: 12) {
+                        icon(step.state).frame(width: 24)
+                        Text(step.title)
+                        Spacer()
+                        Text(detail(step.state)).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+            }
+            .padding()
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+            Spacer()
+            if showSkip {
+                Button("Continue without waiting") { session.libraryReady = true }
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(24)
+        .background(Theme.bg.ignoresSafeArea())
+        .task {
+            Task { try? await Task.sleep(nanoseconds: 5_000_000_000); showSkip = true }
+            await session.prepareLibrary()
+        }
+    }
+
+    @ViewBuilder private func icon(_ s: LibraryStep.State) -> some View {
+        switch s {
+        case .loading: Image(systemName: "circle.dotted").foregroundStyle(.secondary)
+        case .ok: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .empty: Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+        case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+    }
+
+    private func detail(_ s: LibraryStep.State) -> String {
+        switch s {
+        case .loading: return ""
+        case .ok(let n): return "\(n)"
+        case .empty: return "none on this server"
+        case .failed(let m): return m
         }
     }
 }

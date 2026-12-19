@@ -39,6 +39,11 @@ final class Session: ObservableObject {
     @Published var connecting = false
     @Published var lastError: String?
     @Published var player: PlayerRequest?
+    /// false until the library check after connecting has finished (or was skipped)
+    @Published var libraryReady = false
+    @Published var steps: [LibraryStep] = []
+    @Published var resumeOffer: LastPlayed?
+    private var resumeChecked = false
 
     @AppStorage("liveFormat") var liveFormat: String = LiveFormatPref.hls.rawValue
 
@@ -48,6 +53,7 @@ final class Session: ObservableObject {
         defer { connecting = false }
         provider = nil
         account = nil
+        libraryReady = false
         let prov = ProviderFactory.make(p, secret: secret)
         // A profile that has worked before opens straight away from its saved lists;
         // the login finishes in the background.
@@ -72,6 +78,7 @@ final class Session: ObservableObject {
     }
 
     func disconnect() {
+        libraryReady = false
         provider = nil
         profile = nil
         account = nil
@@ -122,6 +129,71 @@ final class Session: ObservableObject {
 
     func progressKey(_ raw: String) -> String { "\(profile?.id.uuidString ?? "-")|\(raw)" }
 
+    // MARK: Last played
+
+    func recordLastPlayed(_ it: PlayItem) {
+        guard let pid = profile?.id else { return }
+        let lp = LastPlayed(profileId: pid, title: it.title, subtitle: it.subtitle, artwork: it.series?.poster ?? it.artwork,
+                            channel: it.channel, vod: it.vod, episode: it.episode, series: it.series, date: Date())
+        Disk.save(lp, "last-played-\(pid.uuidString).json")
+    }
+
+    /// Offered once per launch, right after the library is ready.
+    func checkResumeOffer() {
+        guard !resumeChecked, let pid = profile?.id else { return }
+        resumeChecked = true
+        resumeOffer = Disk.load("last-played-\(pid.uuidString).json", as: LastPlayed.self)
+    }
+
+    func resume(_ lp: LastPlayed) {
+        resumeOffer = nil
+        if let c = lp.channel { play([item(live: c)], at: 0) }
+        else if let v = lp.vod { play([item(vod: v)], at: 0) }
+        else if let e = lp.episode, let s = lp.series { play([item(episode: e, series: s)], at: 0) }
+    }
+
+    // MARK: Library check
+
+    /// Before Home opens, ask the server for every section at once, so we know what it returns
+    /// and the screens open from memory instead of waiting one by one.
+    func prepareLibrary() async {
+        guard let prov = provider, let pid = profile?.id.uuidString else { libraryReady = true; return }
+        steps = [LibraryStep(id: "live", title: "Live TV categories"),
+                 LibraryStep(id: "vodcats", title: "Movie categories"),
+                 LibraryStep(id: "seriescats", title: "Series categories"),
+                 LibraryStep(id: "movies", title: "Latest movies"),
+                 LibraryStep(id: "series", title: "Latest series")]
+        func set(_ id: String, _ state: LibraryStep.State) {
+            if let i = steps.firstIndex(where: { $0.id == id }) { steps[i].state = state }
+        }
+        func key(_ name: String) -> String { "cache-\(pid)-\(name).json" }
+        let all = MediaCategory(id: "__all", name: "All")
+
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { @MainActor in
+                do { let c = try await prov.liveCategories(); Disk.save(c, key("live-cats")); set("live", c.isEmpty ? .empty : .ok(c.count)) }
+                catch { set("live", .failed(error.localizedDescription)) }
+            }
+            group.addTask { @MainActor in
+                do { let c = try await prov.vodCategories(); Disk.save([all] + c, key("vod-cats")); set("vodcats", c.isEmpty ? .empty : .ok(c.count)) }
+                catch { set("vodcats", .failed(error.localizedDescription)) }
+            }
+            group.addTask { @MainActor in
+                do { let c = try await prov.seriesCategories(); Disk.save([all] + c, key("series-cats")); set("seriescats", c.isEmpty ? .empty : .ok(c.count)) }
+                catch { set("seriescats", .failed(error.localizedDescription)) }
+            }
+            group.addTask { @MainActor in
+                async let m = Result(asyncCatching: { try await prov.vodItems(category: nil) })
+                async let s = Result(asyncCatching: { try await prov.series(category: nil) })
+                let (mr, sr) = await (m, s)
+                switch mr { case .success(let v): set("movies", v.isEmpty ? .empty : .ok(v.count)); case .failure(let e): set("movies", .failed(e.localizedDescription)) }
+                switch sr { case .success(let v): set("series", v.isEmpty ? .empty : .ok(v.count)); case .failure(let e): set("series", .failed(e.localizedDescription)) }
+                Disk.save(HomeData.build(movies: (try? mr.get()) ?? [], shows: (try? sr.get()) ?? []), key("home"))
+            }
+        }
+        libraryReady = true
+    }
+
     func play(_ items: [PlayItem], at index: Int, startOver: Bool = false) {
         guard !items.isEmpty else { return }
         player = PlayerRequest(items: items, index: min(max(index, 0), items.count - 1), startOver: startOver)
@@ -166,5 +238,18 @@ extension Loader where T: Codable {
             if value == nil && !(error is CancellationError) { self.error = error.localizedDescription }
         }
         loading = false
+    }
+}
+
+struct LibraryStep: Identifiable, Equatable {
+    enum State: Equatable { case loading, ok(Int), empty, failed(String) }
+    var id: String
+    var title: String
+    var state: State = .loading
+}
+
+extension Result where Failure == Error {
+    init(asyncCatching body: () async throws -> Success) async {
+        do { self = .success(try await body()) } catch { self = .failure(error) }
     }
 }
