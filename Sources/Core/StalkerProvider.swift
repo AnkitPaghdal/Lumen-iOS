@@ -11,6 +11,8 @@ final class StalkerProvider: IPTVProvider {
     private var liveCache: [LiveChannel]?
     private var vodPages: [String: [VodItem]] = [:]
     private var seriesPages: [String: [SeriesItem]] = [:]
+    private var loginTask: Task<AccountInfo, Error>?
+    private var endpointKey: String { "stalker-endpoint-\(profile.id.uuidString)" }
 
     static let userAgent = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 1812 Safari/533.3"
 
@@ -60,7 +62,12 @@ final class StalkerProvider: IPTVProvider {
 
     private func findEndpoint() async throws {
         if endpoint != nil { return }
-        let candidates = ["/portal.php", "/server/load.php", "/stalker_portal/server/load.php", "/c/portal.php"]
+        var candidates = ["/portal.php", "/server/load.php", "/stalker_portal/server/load.php", "/c/portal.php"]
+        // Try the path that worked last time first.
+        if let saved = UserDefaults.standard.string(forKey: endpointKey), let i = candidates.firstIndex(of: saved) {
+            candidates.remove(at: i)
+            candidates.insert(saved, at: 0)
+        }
         var lastError: Error = ProviderError.message("No Stalker portal found at this address.")
         for c in candidates {
             let ep = base + c
@@ -70,6 +77,7 @@ final class StalkerProvider: IPTVProvider {
                 if let js = (any as? [String: Any])?.dict("js"), let t = js.str("token") {
                     endpoint = ep
                     token = t
+                    UserDefaults.standard.set(c, forKey: endpointKey)
                     return
                 }
             } catch { lastError = error }
@@ -77,7 +85,16 @@ final class StalkerProvider: IPTVProvider {
         throw lastError
     }
 
+    /// Several screens may ask at once; they all share one login.
     func login() async throws -> AccountInfo {
+        if let t = loginTask { return try await t.value }
+        let t = Task { try await self.performLogin() }
+        loginTask = t
+        defer { loginTask = nil }
+        return try await t.value
+    }
+
+    private func performLogin() async throws -> AccountInfo {
         guard !mac.isEmpty else { throw ProviderError.auth("This portal needs a MAC address.") }
         authed = false
         token = ""
@@ -115,12 +132,13 @@ final class StalkerProvider: IPTVProvider {
             throw ProviderError.auth("The portal keeps asking for authentication (status 2). This line is usually locked to the provider's own app or needs the MAC registered with your provider.")
         }
 
-        // Verify with a real content call before declaring success.
+        // Verify with a real content call before declaring success (account info is fetched alongside).
+        async let accountJS = try? call([("type", "account_info"), ("action", "get_main_info")])
         _ = try await call([("type", "itv"), ("action", "get_genres")])
         authed = true
 
         var info = AccountInfo()
-        if let acc = try? await call([("type", "account_info"), ("action", "get_main_info")]) as? [String: Any] {
+        if let acc = await accountJS as? [String: Any] {
             info.note = acc.str("phone") ?? acc.str("fname")
             if let end = acc.str("end_date"), let d = Self.dateFormatter.date(from: end) { info.expires = d }
         }
@@ -203,19 +221,29 @@ final class StalkerProvider: IPTVProvider {
     // MARK: VOD
     func vodCategories() async throws -> [MediaCategory] { try await genres("vod", action: "get_categories") }
 
+    /// Page 1 tells us how many pages exist; the rest are fetched in parallel, 6 at a time.
     private func orderedList(type: String, extra: [(String, String)], maxPages: Int) async throws -> [[String: Any]] {
         try await ensure()
-        var out: [[String: Any]] = []
-        var page = 1
-        while page <= maxPages {
-            let js = try await call([("type", type), ("action", "get_ordered_list"), ("sortby", "added"), ("p", String(page))] + extra) as? [String: Any]
-            let data = js?.arr("data") ?? []
-            out += data
-            let total = js?.int("total_items") ?? 0
-            let per = max(js?.int("max_page_items") ?? 14, 1)
-            if data.isEmpty || out.count >= total || page * per >= total { break }
-            page += 1
+        func page(_ n: Int) async throws -> [String: Any]? {
+            try await call([("type", type), ("action", "get_ordered_list"), ("sortby", "added"), ("p", String(n))] + extra) as? [String: Any]
         }
+        let first = try await page(1)
+        var out = first?.arr("data") ?? []
+        let total = first?.int("total_items") ?? 0
+        let per = max(first?.int("max_page_items") ?? 14, 1)
+        let pages = min(maxPages, (total + per - 1) / per)
+        guard !out.isEmpty, pages > 1 else { return out }
+        var results: [Int: [[String: Any]]] = [:]
+        var next = 2
+        while next <= pages {
+            let batch = Array(next...min(next + 5, pages))
+            try await withThrowingTaskGroup(of: (Int, [[String: Any]]).self) { group in
+                for n in batch { group.addTask { (n, (try? await page(n))?.arr("data") ?? []) } }
+                for try await (n, data) in group { results[n] = data }
+            }
+            next += batch.count
+        }
+        for n in 2...pages { out += results[n] ?? [] }
         return out
     }
 
