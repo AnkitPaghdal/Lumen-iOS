@@ -26,6 +26,8 @@ protocol IPTVProvider: AnyObject {
     func seriesDetail(_ s: SeriesItem) async throws -> SeriesDetail
 
     func shortEPG(_ channel: LiveChannel) async throws -> [EPGEntry]
+    func searchVod(_ q: String) async throws -> [VodItem]
+    func searchSeries(_ q: String) async throws -> [SeriesItem]
 
     /// Turns a stored source (URL or Stalker cmd) into a playable URL.
     func resolve(live: LiveChannel) async throws -> URL
@@ -35,6 +37,13 @@ protocol IPTVProvider: AnyObject {
 
 extension IPTVProvider {
     func shortEPG(_ channel: LiveChannel) async throws -> [EPGEntry] { [] }
+
+    func searchVod(_ q: String) async throws -> [VodItem] {
+        try await vodItems(category: nil).filter { $0.name.localizedCaseInsensitiveContains(q) }
+    }
+    func searchSeries(_ q: String) async throws -> [SeriesItem] {
+        try await series(category: nil).filter { $0.name.localizedCaseInsensitiveContains(q) }
+    }
     func vodDetail(_ item: VodItem) async throws -> VodDetail { VodDetail(item: item, plot: item.plot) }
 
     func directURL(_ s: String) throws -> URL {
