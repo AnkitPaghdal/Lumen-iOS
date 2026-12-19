@@ -86,6 +86,8 @@ struct SettingsView: View {
     @Environment(\.dismiss) var dismiss
     @State var editing: Profile?
     @State var switchingId: UUID?
+    /// Shown as the More tab instead of a sheet.
+    var inTab = false
 
     private func switchTo(_ p: Profile) {
         switchingId = p.id
@@ -139,12 +141,13 @@ struct SettingsView: View {
                     }
                     Toggle("Autoplay next episode", isOn: $autoplayNext)
                 } header: { Text("Playback") } footer: {
-                    Text("Automatic: Live TV uses Apple's player (picture in picture works) and switches to VLC if a channel won't open. Movies and series use VLC (plays MKV, AVI and most formats) and switch to Apple's player if needed.")
+                    Text("Automatic: Live TV uses Apple's player (picture in picture works) and switches to VLC if a channel won't open. Movies and series use VLC (plays MKV, AVI and most formats) and switch to Apple's player if needed. HLS links, like Stalker VOD, open in Apple's player first.")
                 }
                 Section("Storage") {
                     Button("Clear image cache") {
                         ImageCache.shared.cache.removeAllObjects()
                         URLCache.shared.removeAllCachedResponses()
+                        ImageHeaders.session.configuration.urlCache?.removeAllCachedResponses()
                     }
                 }
                 Section("About") {
@@ -154,9 +157,9 @@ struct SettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("Settings")
+            .navigationTitle(inTab ? "More" : "Settings")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
+            .toolbar { if !inTab { Button("Done") { dismiss() } } }
             .sheet(item: $editing) { ProfileEditor(profile: $0) }
         }
     }
