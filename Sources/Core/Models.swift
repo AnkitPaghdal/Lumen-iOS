@@ -28,6 +28,15 @@ struct Profile: Codable, Identifiable, Hashable {
     /// Optional XMLTV guide URL (M3U)
     var epgURL: String = ""
     var createdAt: Date = Date()
+    /// Advanced Stalker identity. Optional so profiles saved by older builds still load.
+    var stbModel: String? = nil        // stb_type, e.g. MAG250, MAG254, MAG322
+    var signature: String? = nil       // overrides the computed signature
+    var userAgent: String? = nil       // overrides the MAG user agent
+    var timezone: String? = nil        // e.g. America/Halifax
+    var language: String? = nil        // stb_lang, e.g. en
+    var imageVersion: String? = nil    // image_version
+    var hwVersion: String? = nil       // hw_version
+    var portalPath: String? = nil      // forces e.g. /portal.php or /server/load.php
 
     static func randomMAC() -> String {
         // MAG prefix 00:1A:79 is what most Stalker portals expect.
@@ -148,5 +157,82 @@ enum ProviderError: LocalizedError {
         case .unsupported(let m): return m
         case .message(let m): return m
         }
+    }
+}
+
+// MARK: - Profile sharing (QR / link between Lumen apps)
+
+struct ProfileShare: Codable {
+    var v: Int = 1
+    var name: String
+    var kind: ProviderKind
+    var url: String
+    var username: String?
+    var password: String?
+    var mac: String?
+    var serial: String?
+    var deviceId: String?
+    var deviceId2: String?
+    var stbModel: String?
+    var signature: String?
+    var userAgent: String?
+    var timezone: String?
+    var language: String?
+    var imageVersion: String?
+    var hwVersion: String?
+    var portalPath: String?
+
+    static let scheme = "lumen://profile?d="
+
+    init(profile p: Profile, password: String?) {
+        name = p.name; kind = p.kind; url = p.url
+        username = p.username.isEmpty ? nil : p.username
+        self.password = password?.isEmpty == false ? password : nil
+        if p.kind == .stalker {
+            mac = p.mac; serial = p.serial.isEmpty ? nil : p.serial
+            deviceId = p.deviceId.isEmpty ? nil : p.deviceId
+            deviceId2 = p.deviceId2.isEmpty ? nil : p.deviceId2
+            stbModel = p.stbModel; signature = p.signature; userAgent = p.userAgent
+            timezone = p.timezone; language = p.language; imageVersion = p.imageVersion
+            hwVersion = p.hwVersion; portalPath = p.portalPath
+        }
+    }
+
+    /// A link that fits in a QR code: lumen://profile?d=<base64url JSON>
+    var link: String {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        let data = (try? enc.encode(self)) ?? Data()
+        let b64 = data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return Self.scheme + b64
+    }
+
+    static func parse(_ text: String) -> ProfileShare? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let r = t.range(of: "d=") , t.lowercased().hasPrefix("lumen://") else { return nil }
+        var b64 = String(t[r.upperBound...])
+            .replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let data = Data(base64Encoded: b64) else { return nil }
+        return try? JSONDecoder().decode(ProfileShare.self, from: data)
+    }
+
+    /// Builds a new profile. `keepIdentity` false gives the Stalker profile a fresh MAC.
+    func makeProfile(keepIdentity: Bool) -> Profile {
+        var p = Profile(name: name, kind: kind, url: url)
+        p.username = username ?? ""
+        if kind == .stalker {
+            if keepIdentity {
+                p.mac = mac ?? Profile.randomMAC(); p.serial = serial ?? ""
+                p.deviceId = deviceId ?? ""; p.deviceId2 = deviceId2 ?? ""; p.signature = signature
+            } else {
+                p.mac = Profile.randomMAC()
+            }
+            p.stbModel = stbModel; p.userAgent = userAgent; p.timezone = timezone
+            p.language = language; p.imageVersion = imageVersion; p.hwVersion = hwVersion; p.portalPath = portalPath
+        }
+        return p
     }
 }
