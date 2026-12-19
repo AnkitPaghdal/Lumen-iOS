@@ -92,9 +92,9 @@ struct QRScannerView: UIViewControllerRepresentable {
     }
 }
 
-/// Full-screen scanner with a frame and a cancel button.
+/// Full-screen scanner with a frame and a cancel button. Accepts Lumen exports (Android or iPhone) and links.
 struct QRScanSheet: View {
-    let onResult: (ProfileShare) -> Void
+    let onCode: (String) -> Void
     @Environment(\.dismiss) var dismiss
     @State var error: String?
     @State var scannerID = UUID()
@@ -102,9 +102,9 @@ struct QRScanSheet: View {
     var body: some View {
         ZStack {
             QRScannerView { code in
-                if let share = ProfileShare.parse(code) {
+                if ProfileShare.parse(code) != nil || LumenShare.looksLikeExport(code) {
                     dismiss()
-                    onResult(share)
+                    onCode(code)
                 } else {
                     error = "That QR code isn't a Lumen profile."
                 }
@@ -118,7 +118,7 @@ struct QRScanSheet: View {
                     Spacer()
                 }
                 Spacer()
-                Text(error ?? "Point the camera at the QR code shown in Lumen on the other device.")
+                Text(error ?? "Point the camera at the QR code shown by Lumen on the other device (iPhone or Android).")
                     .multilineTextAlignment(.center).foregroundStyle(.white)
                     .padding().background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
                     .padding(.bottom, 40).padding(.horizontal)
@@ -133,44 +133,90 @@ struct QRScanSheet: View {
 
 // MARK: - Share
 
-/// Shows a profile as a QR code and a link another Lumen can import.
+/// Exports a profile in the Lumen format that both the iPhone and Android apps read.
 struct ProfileShareView: View {
     let profile: Profile
     let secret: String
     @Environment(\.dismiss) var dismiss
-    @State var includeSecret = true
+    @State var exportPassword = ""
+    @State var includeSecrets = true
+    @State var text: String?
+    @State var fileURL: URL?
+    @State var working = false
+    @State var error: String?
 
-    private var link: String {
-        ProfileShare(profile: profile, password: includeSecret && profile.kind == .xtream ? secret : nil).link
-    }
+    private var protected: Bool { !exportPassword.isEmpty }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 18) {
-                    if let img = QRCode.image(link) {
-                        Image(uiImage: img).interpolation(.none).resizable().scaledToFit()
-                            .padding(14).background(.white, in: RoundedRectangle(cornerRadius: 16))
-                            .frame(maxWidth: 320)
-                    }
-                    Text("Scan this in Lumen on another device: Profiles → + → Scan QR code.")
-                        .font(.footnote).multilineTextAlignment(.center).foregroundStyle(.secondary)
-                    if profile.kind == .xtream {
-                        Toggle("Include password", isOn: $includeSecret)
-                    }
-                    if profile.kind == .stalker {
-                        Text("Includes the portal and the device identity (MAC \(profile.mac)). The other device can keep this identity or make a new one. Many providers allow only one device per MAC at a time.")
+            Form {
+                if profile.kind == .m3u {
+                    Section {
+                        Text("M3U profiles can't be opened by Lumen for Android. This link works between iPhones.")
                             .font(.footnote).foregroundStyle(.secondary)
+                        let link = ProfileShare(profile: profile, password: nil).link
+                        if let img = QRCode.image(link) { qr(img) }
+                        ShareLink(item: link) { Label("Share link", systemImage: "square.and.arrow.up") }
                     }
-                    ShareLink(item: link) { Label("Share link", systemImage: "square.and.arrow.up") }
-                        .buttonStyle(.borderedProminent)
-                    Button { UIPasteboard.general.string = link } label: { Label("Copy link", systemImage: "doc.on.doc") }
+                } else {
+                    Section {
+                        SecureField("Export password", text: $exportPassword)
+                        Toggle(profile.kind == .stalker ? "Include device identity (MAC, serial, IDs)" : "Include username and password",
+                               isOn: $includeSecrets)
+                            .disabled(!protected)
+                    } header: { Text("Protect the export") } footer: {
+                        Text(profile.kind == .stalker
+                             ? "With a password, the export carries the full handshake set so the other device can log in as this profile. Without one, the other device gets the portal only and a new MAC. Lumen for Android and iPhone both open it."
+                             : "With a password, the login details travel encrypted. Without one, the other device asks for them. Lumen for Android and iPhone both open it.")
+                    }
+                    Section {
+                        Button { build() } label: {
+                            HStack { Text(text == nil ? "Create export" : "Create again"); Spacer(); if working { ProgressView() } }
+                        }
+                        if let error { Text(error).foregroundStyle(.orange).font(.footnote) }
+                    }
+                    if let text {
+                        Section {
+                            if text.count < 2800, let img = QRCode.image(text) { qr(img) }
+                            else { Text("Too long for a QR code. Share the file instead.").font(.footnote).foregroundStyle(.secondary) }
+                            if let fileURL {
+                                ShareLink(item: fileURL) { Label("Share file (\(fileURL.lastPathComponent))", systemImage: "square.and.arrow.up") }
+                            }
+                            Button { UIPasteboard.general.string = text } label: { Label("Copy export text", systemImage: "doc.on.doc") }
+                        } footer: {
+                            Text(protected ? "The other device will ask for the export password." : "Not password protected.")
+                        }
+                    }
                 }
-                .padding()
             }
             .navigationTitle("Share \(profile.name)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
+        }
+    }
+
+    private func qr(_ img: UIImage) -> some View {
+        Image(uiImage: img).interpolation(.none).resizable().scaledToFit()
+            .padding(14).background(.white, in: RoundedRectangle(cornerRadius: 16))
+            .frame(maxWidth: 300).frame(maxWidth: .infinity)
+    }
+
+    private func build() {
+        working = true
+        error = nil
+        let pw = exportPassword, include = protected && includeSecrets
+        let p = profile, sec = secret
+        Task.detached(priority: .userInitiated) {
+            do {
+                guard let sp = LumenShare.shared(p, password: sec, includeSecrets: include) else { throw LumenShare.ShareError.unsupported("Can't export this profile.") }
+                let out = try LumenShare.encode(LumenShare.makeBundle([sp]), passphrase: pw.isEmpty ? nil : pw)
+                let safe = p.name.components(separatedBy: CharacterSet.alphanumerics.inverted).joined(separator: "-")
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(safe.isEmpty ? "profile" : safe).lumen")
+                try out.write(to: url, atomically: true, encoding: .utf8)
+                await MainActor.run { text = out; fileURL = url; working = false }
+            } catch {
+                await MainActor.run { self.error = error.localizedDescription; working = false }
+            }
         }
     }
 }
