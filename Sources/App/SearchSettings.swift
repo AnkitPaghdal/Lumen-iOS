@@ -100,6 +100,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                LicenseSection()
                 if let p = session.profile {
                     Section("Profile") {
                         LabeledContent("Name", value: p.name)

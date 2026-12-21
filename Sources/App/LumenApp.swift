@@ -23,10 +23,13 @@ struct LumenApp: App {
     @StateObject var session = Session()
     @StateObject var progress = ProgressStore()
     @StateObject var favorites = FavoritesStore()
+    @StateObject var license = LicenseManager()
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            // Trial, activation and consent come first; managed from the Lumen portal by the owner and resellers.
+            LicenseGate { RootView() }
+                .environmentObject(license)
                 .environmentObject(profiles)
                 .environmentObject(session)
                 .environmentObject(progress)
@@ -41,6 +44,7 @@ struct RootView: View {
     @EnvironmentObject var session: Session
     @EnvironmentObject var store: ProfileStore
     @State var launchDone = false
+    @State var showLicense = false
 
     var body: some View {
         Group {
@@ -50,6 +54,13 @@ struct RootView: View {
                 LaunchView(name: store.profiles.first { $0.id.uuidString == store.lastProfileId }?.name)
             } else {
                 ProfilesView()
+                    .safeAreaInset(edge: .bottom) {
+                        Button { showLicense = true } label: {
+                            Label("Licence, privacy and terms", systemImage: "checkmark.shield").font(.footnote)
+                        }
+                        .padding(.bottom, 6)
+                    }
+                    .sheet(isPresented: $showLicense) { LicenseInfoSheet() }
             }
         }
         .task {
