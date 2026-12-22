@@ -63,7 +63,7 @@ struct QRScannerView: UIViewControllerRepresentable {
 
         private func showDenied() {
             let l = UILabel()
-            l.text = "Camera access is off. Turn it on for Lumen in Settings to scan QR codes."
+            l.text = "Camera access is off. Turn it on for Onyx TV in Settings to scan QR codes."
             l.textColor = .white
             l.numberOfLines = 0
             l.textAlignment = .center
@@ -106,7 +106,7 @@ struct QRScanSheet: View {
                     dismiss()
                     onCode(code)
                 } else {
-                    error = "That QR code isn't a Lumen profile."
+                    error = "That QR code isn't an Onyx TV profile."
                 }
             }
             .id(scannerID)
@@ -118,13 +118,13 @@ struct QRScanSheet: View {
                     Spacer()
                 }
                 Spacer()
-                Text(error ?? "Point the camera at the QR code shown by Lumen on the other device (iPhone or Android).")
+                Text(error ?? "Point the camera at the QR code shown by Onyx TV on the other device (iPhone or Android).")
                     .multilineTextAlignment(.center).foregroundStyle(.white)
                     .padding().background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
                     .padding(.bottom, 40).padding(.horizontal)
                 if error != nil {
                     Button("Scan again") { error = nil; scannerID = UUID() }
-                        .buttonStyle(.borderedProminent).padding(.bottom, 30)
+                        .buttonStyle(.onyx).padding(.bottom, 30)
                 }
             }
         }
@@ -152,7 +152,7 @@ struct ProfileShareView: View {
             Form {
                 if profile.kind == .m3u {
                     Section {
-                        Text("M3U profiles can't be opened by Lumen for Android. This link works between iPhones.")
+                        Text("M3U profiles can't be opened by Onyx TV for Android. This link works between iPhones.")
                             .font(.footnote).foregroundStyle(.secondary)
                         let link = ProfileShare(profile: profile, password: nil).link
                         if let img = QRCode.image(link) { qr(img) }
@@ -163,11 +163,12 @@ struct ProfileShareView: View {
                         SecureField("Export password", text: $exportPassword)
                         Toggle(profile.kind == .stalker ? "Include device identity (MAC, serial, IDs)" : "Include username and password",
                                isOn: $includeSecrets)
+                            .disabled(Managed.hidden(profile))
                             .disabled(!protected)
                     } header: { Text("Protect the export") } footer: {
                         Text(profile.kind == .stalker
-                             ? "With a password, the export carries the full handshake set so the other device can log in as this profile. Without one, the other device gets the portal only and a new MAC. Lumen for Android and iPhone both open it."
-                             : "With a password, the login details travel encrypted. Without one, the other device asks for them. Lumen for Android and iPhone both open it.")
+                             ? "With a password, the export carries the full handshake set so the other device can log in as this profile. Without one, the other device gets the portal only and a new MAC. Onyx TV for Android and iPhone both open it."
+                             : "With a password, the login details travel encrypted. Without one, the other device asks for them. Onyx TV for Android and iPhone both open it.")
                     }
                     Section {
                         Button { build() } label: {
@@ -204,7 +205,7 @@ struct ProfileShareView: View {
     private func build() {
         working = true
         error = nil
-        let pw = exportPassword, include = protected && includeSecrets
+        let pw = exportPassword, include = protected && includeSecrets && !Managed.hidden(profile)
         let p = profile, sec = secret
         Task.detached(priority: .userInitiated) {
             do {
