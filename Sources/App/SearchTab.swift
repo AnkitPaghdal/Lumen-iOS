@@ -82,24 +82,61 @@ struct TitleSearchResults: View {
 
 struct SearchTab: View {
     @EnvironmentObject var session: Session
+    @EnvironmentObject var favorites: FavoritesStore
     @StateObject var search = TitleSearch()
     @State var query = ""
+    @State var allChannels: [LiveChannel]?
+
+    /// Live channels whose names contain every typed word.
+    private var channels: [LiveChannel] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard q.count >= 2, let all = allChannels else { return [] }
+        return Array(all.lazy.filter { StalkerProvider.matches($0.name, q) }.prefix(30))
+    }
 
     var body: some View {
         NavigationStack {
             Group {
                 if query.trimmingCharacters(in: .whitespaces).count < 2 {
-                    EmptyStateView(icon: "magnifyingglass", text: "Search movies and series together.\nType at least 2 letters.")
+                    EmptyStateView(icon: "magnifyingglass", text: "Search channels, movies and series together.\nType at least 2 letters.")
                 } else {
-                    TitleSearchResults(search: search)
+                    VStack(spacing: 0) {
+                        if !channels.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                SectionHeader(title: "Channels · \(channels.count)")
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 10) {
+                                        ForEach(Array(channels.enumerated()), id: \.element.id) { i, c in
+                                            Button { session.play(channels.map { session.item(live: $0) }, at: i) } label: {
+                                                HStack(spacing: 8) {
+                                                    ChannelLogo(url: c.logo, name: c.name, size: 30)
+                                                    Text(c.name).font(.subheadline.weight(.semibold)).lineLimit(1).foregroundStyle(.white)
+                                                }
+                                                .padding(.horizontal, 10).padding(.vertical, 8)
+                                                .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                    .padding(.horizontal)
+                                }
+                            }
+                            .padding(.top, 8)
+                        }
+                        TitleSearchResults(search: search)
+                    }
                 }
             }
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("Search")
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Movies and series")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Channels, movies and series")
             .onChange(of: query) { search.run($0, provider: session.provider) }
             .navigationDestination(for: VodItem.self) { MovieDetailView(item: $0) }
             .navigationDestination(for: SeriesItem.self) { SeriesDetailView(series: $0) }
+            .task(id: session.profile?.id) {
+                allChannels = nil
+                allChannels = try? await session.provider?.liveChannels(category: nil)
+            }
         }
     }
 }
