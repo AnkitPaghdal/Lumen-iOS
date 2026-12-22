@@ -174,18 +174,22 @@ struct OnyxWordmark: View {
 
 /// Gold button with dark ink text, like the Android/LG Onyx apps.
 struct OnyxButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { Body(configuration: configuration) }
-    private struct Body: View {
-        let configuration: ButtonStyleConfiguration
-        @Environment(\.isEnabled) var enabled
-        var body: some View {
-            configuration.label
-                .font(.body.weight(.semibold))
-                .foregroundStyle(Theme.ink)
-                .padding(.horizontal, 14).padding(.vertical, 9)
-                .background(enabled ? (configuration.isPressed ? Theme.accent2 : Theme.accent) : Theme.accent.opacity(0.35),
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
+    func makeBody(configuration: Configuration) -> OnyxButtonLabel {
+        OnyxButtonLabel(label: configuration.label, pressed: configuration.isPressed)
+    }
+}
+
+struct OnyxButtonLabel: View {
+    let label: ButtonStyleConfiguration.Label
+    let pressed: Bool
+    @Environment(\.isEnabled) var enabled
+    var body: some View {
+        let fill: Color = enabled ? (pressed ? Theme.accent2 : Theme.accent) : Theme.accent.opacity(0.35)
+        return label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(Theme.ink)
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .background(fill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
