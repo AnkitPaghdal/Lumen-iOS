@@ -187,12 +187,12 @@ struct ChannelListView: View {
     private var channels: [LiveChannel] { loader.value ?? [] }
 
     var body: some View {
-        AdultGate(name: route.title) { content }
+        AdultGate(name: route.title) { channelScreen }
             .navigationTitle(route.title)
             .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var content: some View {
+    private var channelScreen: some View {
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
             Group {
