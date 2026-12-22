@@ -83,6 +83,7 @@ struct SettingsView: View {
     @AppStorage("liveFormat") var liveFormat: String = LiveFormatPref.hls.rawValue
     @AppStorage("autoplayNext") var autoplayNext = true
     @AppStorage("seekStep") var seekStep = 10
+    @AppStorage("showRemaining") var showRemaining = true
     @Environment(\.dismiss) var dismiss
     @State var editing: Profile?
     @State var switchingId: UUID?
@@ -101,7 +102,13 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 LicenseSection()
-                if let p = session.profile {
+                if let p = session.profile, Managed.hidden(p) {
+                    // Provider-assigned login: details stay hidden.
+                    Section("Profile") {
+                        Text("Connected to \(p.name)")
+                        Button("All profiles…") { session.disconnect() }
+                    }
+                } else if let p = session.profile {
                     Section("Profile") {
                         LabeledContent("Name", value: p.name)
                         LabeledContent("Type", value: p.kind.title)
@@ -141,9 +148,12 @@ struct SettingsView: View {
                         ForEach([5, 10, 15, 30], id: \.self) { Text("\($0) seconds").tag($0) }
                     }
                     Toggle("Autoplay next episode", isOn: $autoplayNext)
+                    Toggle("Show remaining time in player", isOn: $showRemaining)
+                    Button("Try HLS again on all servers") { HlsMemory.clear() }
                 } header: { Text("Playback") } footer: {
-                    Text("Automatic: Live TV uses Apple's player (picture in picture works) and switches to VLC if a channel won't open. Movies and series use VLC (plays MKV, AVI and most formats) and switch to Apple's player if needed. HLS links, like Stalker VOD, open in Apple's player first.")
+                    Text("Automatic: Live TV uses Apple's player (picture in picture works) and switches to VLC if a channel won't open. Servers that refuse HLS are remembered and start on MPEG-TS straight away. Movies and series use VLC (plays MKV, AVI and most formats) and switch to Apple's player if needed. HLS links, like Stalker VOD, open in Apple's player first.")
                 }
+                AdultSettingsSection()
                 Section("Storage") {
                     Button("Clear image cache") {
                         ImageCache.shared.cache.removeAllObjects()
@@ -154,7 +164,7 @@ struct SettingsView: View {
                 Section("About") {
                     LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
                     LabeledContent("VLC engine", value: VLCAvailability.isAvailable ? "Included" : "Not included in this build")
-                    Text("Lumen doesn't provide any channels or content. Add your own provider.")
+                    Text("Onyx TV doesn't provide any channels or content. Add your own provider.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
