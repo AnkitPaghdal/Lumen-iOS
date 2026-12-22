@@ -104,7 +104,8 @@ final class Session: ObservableObject {
             let url = try await prov.resolve(live: c)
             if isXtream, url.pathExtension == "m3u8" {
                 let ts = URL(string: url.absoluteString.replacingOccurrences(of: ".m3u8", with: ".ts"))
-                if preferTS { return (ts ?? url, url) }
+                // Hosts that refused .m3u8 before start on .ts straight away (no 4-second detour).
+                if preferTS || HlsMemory.refused(url) { return (ts ?? url, url) }
                 return (url, ts)
             }
             return (url, nil)

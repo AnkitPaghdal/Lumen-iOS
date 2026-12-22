@@ -134,6 +134,8 @@ final class PlayerModel: ObservableObject {
 
     /// Live TV: Apple's player first (HLS preferred, picture in picture works), VLC as the fallback.
     /// Movies and series: VLC first (plays MKV, AVI and most codecs), Apple's player as the fallback.
+    static func isHLSURL(_ u: URL) -> Bool { u.absoluteString.lowercased().contains(".m3u8") }
+
     static func attemptOrder(url: URL, fallback: URL?, live: Bool, pref: PlayerEnginePref) -> [(URL, EngineKind)] {
         let urls = [url] + (fallback.map { [$0] } ?? [])
         let isHLS: (URL) -> Bool = { $0.absoluteString.lowercased().contains(".m3u8") }
@@ -145,7 +147,11 @@ final class PlayerModel: ObservableObject {
         case .vlc where vlc:
             list = urls.map { ($0, .vlc) }
         default:
-            if live {
+            if live && !isHLS(url) && vlc {
+                // .ts first (host refuses HLS, or the user chose TS): VLC plays MPEG-TS, Apple's player takes the HLS fallback.
+                list += [(url, .vlc)]
+                if let f = fallback { list += [(f, .apple)] }
+            } else if live {
                 list += urls.sorted { isHLS($0) && !isHLS($1) }.map { ($0, .apple) }
                 if vlc { list += urls.sorted { !isHLS($0) && isHLS($1) }.map { ($0, .vlc) } }
             } else if isHLS(url) {
@@ -163,7 +169,7 @@ final class PlayerModel: ObservableObject {
 
     private var headers: [String: String] {
         if session?.profile?.kind == .stalker { return ["User-Agent": StalkerProvider.userAgent] }
-        return ["User-Agent": "Lumen/1.0 (iPhone)"]
+        return ["User-Agent": "OnyxTV/1.3 (iPhone)"]
     }
 
     private func startAttempt() {
@@ -196,6 +202,12 @@ final class PlayerModel: ObservableObject {
     }
 
     private func failCurrent(_ message: String) {
+        // Live HLS refused (many Xtream panels answer .m3u8 with HTTP 405): remember the host so the next
+        // channel on it starts on .ts at once.
+        if isLive, attemptIndex < attempts.count, Self.isHLSURL(attempts[attemptIndex].0),
+           attempts.dropFirst(attemptIndex + 1).contains(where: { !Self.isHLSURL($0.0) }) {
+            HlsMemory.markRefused(attempts[attemptIndex].0)
+        }
         if attemptIndex + 1 < attempts.count {
             attemptIndex += 1
             showToast("Trying another way to play…")
@@ -495,4 +507,19 @@ enum Orientation {
         default: return .portrait
         }
     }
+}
+
+/// Hosts whose live .m3u8 links failed; their channels start on .ts directly (like Android 1.7.27/1.7.28).
+enum HlsMemory {
+    private static let key = "hls.refusedHosts"
+    static func refused(_ url: URL) -> Bool {
+        guard let h = url.host?.lowercased() else { return false }
+        return (UserDefaults.standard.stringArray(forKey: key) ?? []).contains(h)
+    }
+    static func markRefused(_ url: URL) {
+        guard let h = url.host?.lowercased() else { return }
+        var list = UserDefaults.standard.stringArray(forKey: key) ?? []
+        if !list.contains(h) { list.append(h); UserDefaults.standard.set(Array(list.suffix(20)), forKey: key) }
+    }
+    static func clear() { UserDefaults.standard.removeObject(forKey: key) }
 }

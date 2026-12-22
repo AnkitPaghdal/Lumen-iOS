@@ -56,6 +56,7 @@ struct PlayerScreen: View {
     @State var dragStartValue: Double = 0
     @State var doubleTapFlash: Int = 0   // -1 left, 1 right
     @AppStorage("seekStep") var seekStep = 10
+    @AppStorage("showRemaining") var showRemaining = true
 
     enum DragMode { case none, seek, brightness, volume }
 
@@ -159,7 +160,7 @@ struct PlayerScreen: View {
                 Image(systemName: "exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(Theme.accent)
                 Text(msg).multilineTextAlignment(.center).foregroundStyle(.white).padding(.horizontal, 40)
                 HStack {
-                    Button("Try again") { model.retry() }.buttonStyle(.borderedProminent)
+                    Button("Try again") { model.retry() }.buttonStyle(.onyx)
                     Button("Close") { close() }.buttonStyle(.bordered)
                 }
             }
@@ -168,7 +169,7 @@ struct PlayerScreen: View {
                 Text("Finished").font(.title2.bold())
                 HStack {
                     Button("Watch again") { model.restart() }.buttonStyle(.bordered)
-                    Button("Close") { close() }.buttonStyle(.borderedProminent)
+                    Button("Close") { close() }.buttonStyle(.onyx)
                 }
             }
         default:
@@ -408,7 +409,10 @@ struct PlayerScreen: View {
                                if editing { model.scrubTime = model.time; model.scrubbing = true; hideTask?.cancel() }
                                else { model.seek(to: model.scrubTime); model.scrubbing = false; scheduleHide() }
                            })
-                    Text("-" + max(model.duration - model.time, 0).clock).font(.caption.monospacedDigit())
+                    // Tap to switch between time left and total length (Settings: "Show remaining time").
+                    Text(showRemaining ? "-" + max(model.duration - model.time, 0).clock : model.duration.clock)
+                        .font(.caption.monospacedDigit())
+                        .onTapGesture { showRemaining.toggle() }
                 }
                 HStack(spacing: 16) {
                     Menu {
@@ -419,6 +423,11 @@ struct PlayerScreen: View {
                             }
                         }
                     } label: { Label(String(format: "%.2gx", model.rate), systemImage: "speedometer").font(.caption) }
+                    if model.duration > 0 {
+                        Text("Ends at " + Date().addingTimeInterval(max(model.duration - model.time, 0) / Double(max(model.rate, 0.1)))
+                            .formatted(date: .omitted, time: .shortened))
+                            .font(.caption).foregroundStyle(.white.opacity(0.75))
+                    }
                     if let r = model.resumedFrom, r > 0 {
                         Button { model.startOverNow() } label: { Label("Start over", systemImage: "backward.end").font(.caption) }
                     }

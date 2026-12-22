@@ -145,7 +145,9 @@ struct MovieGrid: View {
         return list
     }
 
-    var body: some View {
+    var body: some View { AdultGate(name: category.name) { gated } }
+
+    @ViewBuilder private var gated: some View {
         Group {
             if loader.value != nil {
                 if items.isEmpty {
@@ -232,7 +234,9 @@ struct MovieDetailView: View {
     @EnvironmentObject var progress: ProgressStore
     @StateObject var loader = Loader<VodDetail>()
 
-    var body: some View {
+    var body: some View { AdultGate(name: item.name) { gated } }
+
+    @ViewBuilder private var gated: some View {
         let d = loader.value
         let v = d?.item ?? item
         let saved = progress.position(session.progressKey("vod-\(item.id)"))
@@ -258,7 +262,7 @@ struct MovieDetailView: View {
                     if let saved, saved.position > 20, saved.fraction < 0.95 {
                         Button { session.play([session.item(vod: v)], at: 0) } label: {
                             Label("Resume from \(saved.position.clock)", systemImage: "play.fill").frame(maxWidth: .infinity).padding(.vertical, 6)
-                        }.buttonStyle(.borderedProminent)
+                        }.buttonStyle(.onyx)
                         ProgressView(value: saved.fraction).tint(Theme.accent)
                         Button { session.play([session.item(vod: v)], at: 0, startOver: true) } label: {
                             Label("Start over", systemImage: "backward.end.fill").frame(maxWidth: .infinity).padding(.vertical, 6)
@@ -266,7 +270,7 @@ struct MovieDetailView: View {
                     } else {
                         Button { session.play([session.item(vod: v)], at: 0) } label: {
                             Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity).padding(.vertical, 6)
-                        }.buttonStyle(.borderedProminent)
+                        }.buttonStyle(.onyx)
                     }
                 }.padding(.horizontal)
 
@@ -338,7 +342,9 @@ struct SeriesGrid: View {
         return list
     }
 
-    var body: some View {
+    var body: some View { AdultGate(name: category.name) { gated } }
+
+    @ViewBuilder private var gated: some View {
         Group {
             if loader.value != nil {
                 if items.isEmpty {
@@ -398,7 +404,9 @@ struct SeriesDetailView: View {
     @StateObject var loader = Loader<SeriesDetail>()
     @State var season: Int?
 
-    var body: some View {
+    var body: some View { AdultGate(name: series.name) { gated } }
+
+    @ViewBuilder private var gated: some View {
         let d = loader.value
         let s = d?.series ?? series
         ScrollView {
@@ -419,7 +427,7 @@ struct SeriesDetailView: View {
                         Label(next.1 ? "Continue S\(next.0.season) E\(next.0.number)" : "Play S\(next.0.season) E\(next.0.number)",
                               systemImage: "play.fill").frame(maxWidth: .infinity).padding(.vertical, 6)
                     }
-                    .buttonStyle(.borderedProminent).padding(.horizontal)
+                    .buttonStyle(.onyx).padding(.horizontal)
                 }
                 if let plot = s.plot, !plot.isEmpty {
                     Text(plot).foregroundStyle(.secondary).padding(.horizontal)

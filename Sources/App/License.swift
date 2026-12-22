@@ -22,7 +22,7 @@ struct LicenseText: Equatable {
     var supportText = ""
     var buyText = ""
     var buyUrl = ""
-    var trialDays = 2
+    var trialDays = 7
     var business = ""
     var email = ""
 }
@@ -162,7 +162,7 @@ final class LicenseManager: ObservableObject {
     private func readConfig(_ j: [String: Any]?) {
         guard let j else { return }
         config = LicenseText(supportText: j["supportText"] as? String ?? "", buyText: j["buyText"] as? String ?? "",
-                             buyUrl: j["buyUrl"] as? String ?? "", trialDays: (j["trialDays"] as? NSNumber)?.intValue ?? 2,
+                             buyUrl: j["buyUrl"] as? String ?? "", trialDays: (j["trialDays"] as? NSNumber)?.intValue ?? 7,
                              business: j["businessName"] as? String ?? "", email: j["contactEmail"] as? String ?? "")
         defaults.set(config.email, forKey: "lic.email")
     }
@@ -277,6 +277,7 @@ final class LicenseManager: ObservableObject {
         let existing = store.profiles.first { $0.id.uuidString == managedId }
         if rev == 0 {
             if let existing { store.delete(existing) }
+            defaults.removeObject(forKey: "lic.reveal")
             defaults.removeObject(forKey: "lic.managedId")
             defaults.removeObject(forKey: "lic.managedRev")
             return
@@ -297,6 +298,12 @@ final class LicenseManager: ObservableObject {
         prof.serial = p["serial"] as? String ?? ""
         prof.deviceId = p["deviceId"] as? String ?? ""
         store.save(prof, secret: p["password"] as? String ?? "")
+        // Owner-only "Show details to user"; otherwise the app shows only "Connected to <name>".
+        defaults.set((p["reveal"] as? Bool) ?? ((p["reveal"] as? NSNumber)?.boolValue ?? false), forKey: "lic.reveal")
+        // The provider's adult setting for this login (lock on/off and PIN), applied when it changes.
+        let hide: Bool? = (p["hideAdult"] as? Bool) ?? (p["hideAdult"] as? NSNumber)?.boolValue
+        let adultPin: String? = (p["adultPin"] as? String) ?? (p["adultPin"] as? NSNumber)?.stringValue
+        AdultLock.shared.applyProvider(lock: hide, pin: adultPin)
         if store.lastProfileId.isEmpty { store.lastProfileId = uuid.uuidString }
         defaults.set(uuid.uuidString, forKey: "lic.managedId")
         defaults.set((p["rev"] as? NSNumber)?.intValue ?? rev, forKey: "lic.managedRev")
@@ -320,10 +327,10 @@ struct LicenseGate<Content: View>: View {
             case .checking:
                 ZStack { Theme.bg.ignoresSafeArea(); ProgressView() }
             case .needTrial:
-                PaywallView(headline: "Welcome to Lumen",
+                PaywallView(headline: "Welcome to Onyx TV",
                             message: "Start your free \(lic.config.trialDays)-day trial. No payment details needed.", canTrial: true)
             case .expired(let reason):
-                PaywallView(headline: "Activate Lumen", message: reason, canTrial: false)
+                PaywallView(headline: "Activate Onyx TV", message: reason, canTrial: false)
             case .blocked(let reason):
                 LicenseMessage(title: "Access blocked", text: reason + "\n\nCustomer code: \(lic.customerCode)", button: "Check again")
             case .needsOnline(let m):
@@ -374,11 +381,11 @@ struct ConsentView: View {
             VStack(spacing: 18) {
                 Spacer(minLength: 40)
                 Text("Before you continue").font(.title.bold())
-                Text("Lumen is a player only and includes no content. It stores an anonymous device code and your licence details to run your licence.")
+                Text("Onyx TV is a player only and includes no content. It stores an anonymous device code and your licence details to run your licence.")
                     .multilineTextAlignment(.center).foregroundStyle(.secondary)
                 AgreeToggle(agreed: $agreed)
                 Button { lic.acceptTerms() } label: { Text("Continue").frame(maxWidth: .infinity).padding(.vertical, 6) }
-                    .buttonStyle(.borderedProminent).disabled(!agreed)
+                    .buttonStyle(.onyx).disabled(!agreed)
                 CustomerCodeLabel()
                 if !lic.config.email.isEmpty { Text("Contact: \(lic.config.email)").font(.caption).foregroundStyle(.secondary) }
             }
@@ -415,17 +422,17 @@ struct PaywallView: View {
         ScrollView {
             VStack(spacing: 16) {
                 Spacer(minLength: 30)
-                Text("Lumen").font(.system(size: 44, weight: .black)).foregroundStyle(Theme.gradient)
+                OnyxWordmark(size: 44)
                 Text(headline).font(.title2.bold()).multilineTextAlignment(.center)
                 Text(message).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 AgreeToggle(agreed: $agreed)
-                Text("Lumen is a player only and includes no content. It stores an anonymous device code to run the trial and licence.")
+                Text("Onyx TV is a player only and includes no content. It stores an anonymous device code to run the trial and licence.")
                     .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if canTrial {
                     Button { run { try await lic.startTrial() } } label: {
                         Text("Start free trial").frame(maxWidth: .infinity).padding(.vertical, 6)
                     }
-                    .buttonStyle(.borderedProminent).disabled(!agreed || busy)
+                    .buttonStyle(.onyx).disabled(!agreed || busy)
                 }
                 TextField("XXXXX-XXXXX-XXXXX-XXXXX", text: $key)
                     .textInputAutocapitalization(.characters).autocorrectionDisabled()
@@ -526,7 +533,7 @@ struct LicenseMessage: View {
                 busy = true
                 Task { await lic.refresh(force: true); busy = false }
             }
-            .buttonStyle(.borderedProminent).disabled(busy)
+            .buttonStyle(.onyx).disabled(busy)
             LegalLinks()
         }
         .padding(32)
@@ -552,7 +559,7 @@ struct LicenseSection: View {
                 if let u = LicenseConfig.termsURL { Link("Terms of Use", destination: u) }
                 Button("Check licence now") { Task { await lic.refresh(force: true) } }
             } header: { Text("Licence") } footer: {
-                Text("Give the customer code to your provider so they can manage this iPhone, add your IPTV login or activate a key from their portal.")
+                Text("Give the customer code to your provider so they can manage this iPhone, add your IPTV login or activate a key from their portal. Onyx TV by Zenux Solutions.")
             }
         }
     }

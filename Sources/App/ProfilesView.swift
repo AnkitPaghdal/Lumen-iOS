@@ -22,15 +22,14 @@ struct ProfilesView: View {
                 Theme.bg.ignoresSafeArea()
                 if store.profiles.isEmpty {
                     VStack(spacing: 18) {
-                        Text("Lumen").font(.system(size: 48, weight: .black))
-                            .foregroundStyle(Theme.gradient)
+                        OnyxWordmark(size: 48)
                         Text("Add your IPTV provider to get started.\nXtream Codes, Stalker portals and M3U playlists are supported.")
                             .multilineTextAlignment(.center).foregroundStyle(.secondary)
                         Button { adding = true } label: {
                             Label("Add a provider", systemImage: "plus").frame(maxWidth: 260).padding(.vertical, 6)
-                        }.buttonStyle(.borderedProminent)
+                        }.buttonStyle(.onyx)
                         Button { scanning = true } label: {
-                            Label("Scan a QR code from another Lumen", systemImage: "qrcode.viewfinder").frame(maxWidth: 260).padding(.vertical, 6)
+                            Label("Scan a QR code from another Onyx TV", systemImage: "qrcode.viewfinder").frame(maxWidth: 260).padding(.vertical, 6)
                         }.buttonStyle(.bordered)
                     }.padding()
                 } else {
@@ -44,14 +43,15 @@ struct ProfilesView: View {
                             ForEach(store.profiles) { p in
                                 Button { connect(p) } label: { row(p) }
                                     .contextMenu {
-                                        Button { editing = p } label: { Label("Edit", systemImage: "pencil") }
+                                        // Provider-assigned logins can't be edited or copied (details stay hidden).
+                                        if !Managed.hidden(p) { Button { editing = p } label: { Label("Edit", systemImage: "pencil") } }
                                         Button { sharing = p } label: { Label("Share with QR code", systemImage: "qrcode") }
-                                        Button { store.duplicate(p) } label: { Label("Duplicate (new identity)", systemImage: "plus.square.on.square") }
+                                        if !Managed.hidden(p) { Button { store.duplicate(p) } label: { Label("Duplicate (new identity)", systemImage: "plus.square.on.square") } }
                                         Button(role: .destructive) { store.delete(p) } label: { Label("Delete", systemImage: "trash") }
                                     }
                                     .swipeActions {
                                         Button(role: .destructive) { store.delete(p) } label: { Label("Delete", systemImage: "trash") }
-                                        Button { editing = p } label: { Label("Edit", systemImage: "pencil") }.tint(.blue)
+                                        if !Managed.hidden(p) { Button { editing = p } label: { Label("Edit", systemImage: "pencil") }.tint(.blue) }
                                         Button { sharing = p } label: { Label("Share", systemImage: "qrcode") }.tint(.purple)
                                     }
                             }
@@ -65,7 +65,7 @@ struct ProfilesView: View {
                 Button("Open") { unlock() }
                 Button("Cancel", role: .cancel) { lockedExport = nil; exportPassword = "" }
             } message: {
-                Text("This Lumen export is password protected.")
+                Text("This export is password protected.")
             }
             .confirmationDialog("Device identity", isPresented: Binding(
                 get: { pendingBundle != nil }, set: { if !$0 { pendingBundle = nil } }),
@@ -81,7 +81,7 @@ struct ProfilesView: View {
                 Menu {
                     Button { adding = true } label: { Label("Add manually", systemImage: "square.and.pencil") }
                     Button { scanning = true } label: { Label("Scan QR code", systemImage: "qrcode.viewfinder") }
-                    Button { importingFile = true } label: { Label("Import Lumen file (Android or iPhone)", systemImage: "folder") }
+                    Button { importingFile = true } label: { Label("Import Onyx TV / Lumen file (Android or iPhone)", systemImage: "folder") }
                     Button { pasteLink() } label: { Label("Paste export or link", systemImage: "doc.on.clipboard") }
                 } label: { Image(systemName: "plus") }
             }
@@ -171,20 +171,25 @@ struct ProfilesView: View {
         if let text = UIPasteboard.general.string, !text.isEmpty {
             receive(text)
         } else {
-            pasteError = "The clipboard is empty. Copy the Lumen export first."
+            pasteError = "The clipboard is empty. Copy the export first."
         }
     }
 
     private func row(_ p: Profile) -> some View {
         HStack(spacing: 14) {
             ZStack {
-                Circle().fill(Theme.gradient).frame(width: 46, height: 46)
-                Text(String(p.name.prefix(1)).uppercased()).font(.title3.bold()).foregroundStyle(.white)
+                Circle().fill(Theme.accent).frame(width: 46, height: 46)
+                Text(String(p.name.prefix(1)).uppercased()).font(.title3.bold()).foregroundStyle(Theme.ink)
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text(p.name).font(.headline).foregroundStyle(.primary)
-                Text(p.kind.title + " · " + (URL(string: p.url.normalizedServer)?.host ?? p.url))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if Managed.hidden(p) {
+                    Text("Connected to \(p.name)").font(.headline).foregroundStyle(.primary)
+                    Text("Set up by your provider").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text(p.name).font(.headline).foregroundStyle(.primary)
+                    Text(p.kind.title + " · " + (URL(string: p.url.normalizedServer)?.host ?? p.url))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
             Spacer()
             if connectingId == p.id { ProgressView() } else { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
@@ -278,13 +283,13 @@ struct ProfileEditor: View {
                             field("Portal path (e.g. /portal.php)", $portalPath)
                         }
                     } footer: {
-                        Text("Leave blank to use the defaults. Copy these from your MAG box or provider if the portal rejects Lumen.")
+                        Text("Leave blank to use the defaults. Copy these from your MAG box or provider if the portal rejects Onyx TV.")
                     }
                 case .m3u:
                     Section {
                         field("Playlist URL", $url, .URL)
                     } header: { Text("M3U playlist") } footer: {
-                        Text("If this is an Xtream get.php link, Lumen switches it to the faster Xtream mode automatically.")
+                        Text("If this is an Xtream get.php link, Onyx TV switches it to the faster Xtream mode automatically.")
                     }
                 }
                 Section {

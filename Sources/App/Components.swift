@@ -149,7 +149,7 @@ struct ErrorStateView: View {
         VStack(spacing: 12) {
             Image(systemName: "exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(Theme.accent)
             Text(message).multilineTextAlignment(.center).foregroundStyle(.secondary)
-            if let retry { Button("Try again", action: retry).buttonStyle(.borderedProminent) }
+            if let retry { Button("Try again", action: retry).buttonStyle(.onyx) }
         }
         .padding(30)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

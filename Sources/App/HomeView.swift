@@ -88,7 +88,7 @@ struct HomeView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Text("Lumen").font(.title2.weight(.black)).foregroundStyle(Theme.gradient)
+                    OnyxWordmark(size: 22)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button { showSettings = true } label: { Image(systemName: "gearshape.fill") }
@@ -218,7 +218,7 @@ struct HeroView: View {
                     Button { session.play([session.item(vod: item)], at: 0) } label: {
                         Label("Play", systemImage: "play.fill").font(.headline).frame(width: 120, height: 42)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.onyx)
                     NavigationLink(value: item) {
                         Label("Details", systemImage: "info.circle").font(.headline).frame(width: 120, height: 42)
                     }.buttonStyle(.bordered)

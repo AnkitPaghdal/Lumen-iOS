@@ -1,31 +1,34 @@
 #!/usr/bin/env python3
-"""Draws Lumen's 1024x1024 app icon with the standard library only (no Pillow)."""
-import struct, sys, zlib
+"""Draws the Onyx TV 1024x1024 app icon with the standard library only (no Pillow):
+gold tile, dark octagon, gold play triangle (same as the Android Onyx icon)."""
+import math, struct, sys, zlib
 
 S = 1024
-A, B, DARK = (250, 92, 74), (140, 92, 250), (18, 14, 30)
+GOLD, GOLD2, DARK = (230, 168, 23), (246, 195, 67), (14, 14, 18)
 cx = cy = 512
-R = 300
-# play triangle
-T = [(440, 360), (440, 664), (700, 512)]
+R = 360  # octagon circumradius
+OCT = [(cx + R * math.cos(math.radians(22.5 + 45 * k)), cy + R * math.sin(math.radians(22.5 + 45 * k))) for k in range(8)]
+T = [(448, 372), (448, 652), (690, 512)]
 
-def inside_tri(x, y):
-    (x1, y1), (x2, y2), (x3, y3) = T
-    d1 = (x - x2) * (y1 - y2) - (x1 - x2) * (y - y2)
-    d2 = (x - x3) * (y2 - y3) - (x2 - x3) * (y - y3)
-    d3 = (x - x1) * (y3 - y1) - (x3 - x1) * (y - y1)
-    neg = d1 < 0 or d2 < 0 or d3 < 0
-    pos = d1 > 0 or d2 > 0 or d3 > 0
-    return not (neg and pos)
+def inside_poly(x, y, pts):
+    n = len(pts); sign = 0
+    for i in range(n):
+        (x1, y1), (x2, y2) = pts[i], pts[(i + 1) % n]
+        c = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1)
+        if c != 0:
+            s = 1 if c > 0 else -1
+            if sign == 0: sign = s
+            elif s != sign: return False
+    return True
 
 rows = bytearray()
 for y in range(S):
     rows.append(0)
     for x in range(S):
-        t = (x + y) / (2 * S)
-        px = tuple(int(A[i] * (1 - t) + B[i] * t) for i in range(3))
-        if (x - cx) ** 2 + (y - cy) ** 2 <= R * R:
-            px = (255, 255, 255) if inside_tri(x, y) else DARK
+        t = y / S
+        px = tuple(int(GOLD2[i] * (1 - t) + GOLD[i] * t) for i in range(3))
+        if inside_poly(x, y, OCT):
+            px = GOLD if inside_poly(x, y, T) else DARK
         rows.extend(px)
 
 def chunk(tag, data):

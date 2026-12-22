@@ -20,7 +20,7 @@ targets:
     info:
       path: Resources/Info.plist
       properties:
-        CFBundleDisplayName: Lumen
+        CFBundleDisplayName: Onyx TV
         CFBundleName: Lumen
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -45,14 +45,14 @@ targets:
         LumenLicensePublicKey: ""
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        NSCameraUsageDescription: Lumen uses the camera to scan a profile QR code shared from another Lumen app.
-        NSLocalNetworkUsageDescription: Lumen connects to IPTV servers on your local network if your provider uses one.
+        NSCameraUsageDescription: Onyx TV uses the camera to scan a profile QR code shared from another Onyx TV app.
+        NSLocalNetworkUsageDescription: Onyx TV connects to IPTV servers on your local network if your provider uses one.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lumentv.ios
         PRODUCT_NAME: Lumen
-        MARKETING_VERSION: "1.2.0"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "1.3.0"
+        CURRENT_PROJECT_VERSION: "7"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
