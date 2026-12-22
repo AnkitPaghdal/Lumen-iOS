@@ -123,7 +123,7 @@ struct LiveView: View {
             Spacer()
             if let count, count > 0 {
                 Text("\(count)").font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Theme.accent.opacity(0.85), in: Capsule()).foregroundStyle(.white)
+                    .background(Theme.accent, in: Capsule()).foregroundStyle(Theme.ink)
             }
         }
     }
@@ -182,10 +182,17 @@ struct ChannelListView: View {
     @State var items: [PlayItem] = []
     @State var fullscreen = false
     @State var query = ""
+    @State var catchupFor: LiveChannel?
 
     private var channels: [LiveChannel] { loader.value ?? [] }
 
     var body: some View {
+        AdultGate(name: route.title) { content }
+            .navigationTitle(route.title)
+            .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var content: some View {
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
             Group {
@@ -206,8 +213,6 @@ struct ChannelListView: View {
             }
         }
         .background(Theme.bg.ignoresSafeArea())
-        .navigationTitle(route.title)
-        .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Search \(route.title)")
         .task { await load(false) }
         .onDisappear { if !fullscreen { holder.stop() } }
@@ -222,6 +227,7 @@ struct ChannelListView: View {
         .toolbar(fullscreen ? .hidden : .visible, for: .navigationBar)
         .toolbar(fullscreen ? .hidden : .visible, for: .tabBar)
         .statusBarHidden(fullscreen)
+        .sheet(item: $catchupFor) { c in CatchupSheet(channel: c, beforePlay: { holder.stop() }) }
     }
 
     private func setFullscreen(_ on: Bool) {
@@ -256,7 +262,8 @@ struct ChannelListView: View {
                         LiveChannelRow(channel: c,
                                        playing: holder.playingIndex == i,
                                        favorite: favorites.isFavorite(c, profile: session.profile?.id ?? UUID()),
-                                       toggleFavorite: { if let pid = session.profile?.id { favorites.toggle(c, profile: pid) } })
+                                       toggleFavorite: { if let pid = session.profile?.id { favorites.toggle(c, profile: pid) } },
+                                       catchup: session.provider is XtreamProvider ? { catchupFor = c } : nil)
                             .id(c.id)
                             .contentShape(Rectangle())
                             .onTapGesture { tap(i) }
@@ -349,6 +356,8 @@ struct LiveChannelRow: View {
     let playing: Bool
     let favorite: Bool
     let toggleFavorite: () -> Void
+    /// Xtream catch-up (past programmes), shown when the channel has an archive.
+    var catchup: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 12) {
@@ -359,11 +368,18 @@ struct LiveChannelRow: View {
                 .background(.white, in: RoundedRectangle(cornerRadius: 6))
             ChannelLogo(url: channel.logo, name: channel.name, size: 36)
             Text(channel.name).font(.body.weight(.semibold)).lineLimit(1)
+                .foregroundStyle(playing ? Theme.ink : .white)
             Spacer(minLength: 4)
-            if playing { Image(systemName: "play.fill").foregroundStyle(.white) }
+            if let catchup, channel.hasArchive {
+                Button(action: catchup) {
+                    Image(systemName: "clock.arrow.circlepath").font(.body)
+                        .foregroundStyle(playing ? Theme.ink : Theme.accent)
+                }.buttonStyle(.plain)
+            }
+            if playing { Image(systemName: "play.fill").foregroundStyle(Theme.ink) }
             Button(action: toggleFavorite) {
                 Image(systemName: favorite ? "heart.fill" : "heart")
-                    .foregroundStyle(favorite ? Theme.accent : .white.opacity(0.8))
+                    .foregroundStyle(playing ? Theme.ink : (favorite ? Theme.accent : .white.opacity(0.8)))
                     .font(.title3)
             }.buttonStyle(.plain)
         }
@@ -373,6 +389,9 @@ struct LiveChannelRow: View {
         .contextMenu {
             Button(action: toggleFavorite) {
                 favorite ? Label("Remove from favourites", systemImage: "heart.slash") : Label("Add to favourites", systemImage: "heart")
+            }
+            if let catchup, channel.hasArchive {
+                Button(action: catchup) { Label("Watch catch-up", systemImage: "clock.arrow.circlepath") }
             }
         }
     }
@@ -456,7 +475,7 @@ struct LiveVideoLayer: View {
                 VStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.accent)
                     Text(msg).font(.caption).multilineTextAlignment(.center).foregroundStyle(.white).padding(.horizontal)
-                    Button("Try again") { model.retry() }.buttonStyle(.borderedProminent).controlSize(.small)
+                    Button("Try again") { model.retry() }.buttonStyle(.onyx).controlSize(.small)
                 }
             }
             VStack {
