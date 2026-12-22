@@ -24,12 +24,14 @@ struct LumenApp: App {
     @StateObject var progress = ProgressStore()
     @StateObject var favorites = FavoritesStore()
     @StateObject var license = LicenseManager()
+    @StateObject var adult = AdultLock.shared
 
     var body: some Scene {
         WindowGroup {
             // Trial, activation and consent come first; managed from the Lumen portal by the owner and resellers.
             LicenseGate { RootView() }
                 .environmentObject(license)
+                .environmentObject(adult)
                 .environmentObject(profiles)
                 .environmentObject(session)
                 .environmentObject(progress)
@@ -81,7 +83,7 @@ struct LaunchView: View {
     let name: String?
     var body: some View {
         VStack(spacing: 14) {
-            Text("Lumen").font(.system(size: 52, weight: .black)).foregroundStyle(Theme.gradient)
+            OnyxWordmark(size: 52)
             if let name { Text("Opening \(name)…").foregroundStyle(.secondary) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -144,10 +146,49 @@ struct LibraryCheckView: View {
     }
 }
 
+/// Onyx TV look (matches the LG and Android Onyx apps): pure black, graphite surfaces, Onyx Gold.
 enum Theme {
-    static let accent = Color(red: 0.98, green: 0.36, blue: 0.29)
-    static let accent2 = Color(red: 0.55, green: 0.36, blue: 0.98)
-    static let bg = Color(red: 0.05, green: 0.05, blue: 0.08)
-    static let card = Color(white: 0.12)
-    static let gradient = LinearGradient(colors: [accent, accent2], startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let accent = Color(red: 0xE6 / 255, green: 0xA8 / 255, blue: 0x17 / 255)      // Onyx Gold #E6A817
+    static let accent2 = Color(red: 0xF6 / 255, green: 0xC3 / 255, blue: 0x43 / 255)     // strong gold #F6C343
+    static let ink = Color(red: 0x0A / 255, green: 0x0A / 255, blue: 0x0D / 255)         // text on gold
+    static let bg = Color.black
+    static let surface = Color(red: 0x14 / 255, green: 0x16 / 255, blue: 0x1D / 255)
+    static let card = Color(red: 0x1C / 255, green: 0x1F / 255, blue: 0x29 / 255)
+    static let muted = Color(red: 0x98 / 255, green: 0x98 / 255, blue: 0xA6 / 255)
+    /// Solid gold (no colour gradients in the Onyx look); kept as a style for older call sites.
+    static let gradient = LinearGradient(colors: [accent, accent], startPoint: .top, endPoint: .bottom)
+}
+
+/// "ONYX" white + "TV" gold.
+struct OnyxWordmark: View {
+    var size: CGFloat = 44
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: size * 0.18) {
+            Text("ONYX").foregroundStyle(.white)
+            Text("TV").foregroundStyle(Theme.accent)
+        }
+        .font(.system(size: size, weight: .black))
+        .accessibilityLabel("Onyx TV")
+    }
+}
+
+/// Gold button with dark ink text, like the Android/LG Onyx apps.
+struct OnyxButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Body(configuration: configuration) }
+    private struct Body: View {
+        let configuration: ButtonStyleConfiguration
+        @Environment(\.isEnabled) var enabled
+        var body: some View {
+            configuration.label
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Theme.ink)
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(enabled ? (configuration.isPressed ? Theme.accent2 : Theme.accent) : Theme.accent.opacity(0.35),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+}
+
+extension ButtonStyle where Self == OnyxButtonStyle {
+    static var onyx: OnyxButtonStyle { OnyxButtonStyle() }
 }
