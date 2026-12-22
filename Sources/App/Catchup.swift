@@ -66,12 +66,17 @@ struct CatchupSheet: View {
     @State var items: [CatchupProgramme]?
     @State var error: String?
 
-    private var byDay: [(String, [CatchupProgramme])] {
+    struct Day: Identifiable {
+        let id: String
+        var list: [CatchupProgramme]
+    }
+
+    private var byDay: [Day] {
         let f = DateFormatter(); f.dateStyle = .full; f.timeStyle = .none; f.doesRelativeDateFormatting = true
-        var out: [(String, [CatchupProgramme])] = []
+        var out: [Day] = []
         for p in items ?? [] {
             let k = f.string(from: p.start)
-            if out.last?.0 == k { out[out.count - 1].1.append(p) } else { out.append((k, [p])) }
+            if out.last?.id == k { out[out.count - 1].list.append(p) } else { out.append(Day(id: k, list: [p])) }
         }
         return out
     }
@@ -87,9 +92,9 @@ struct CatchupSheet: View {
                     EmptyStateView(icon: "clock.arrow.circlepath", text: "No past programmes are archived for this channel.")
                 } else {
                     List {
-                        ForEach(byDay, id: \.0) { day, list in
-                            Section(day) {
-                                ForEach(list) { p in
+                        ForEach(byDay) { day in
+                            Section(day.id) {
+                                ForEach(day.list) { p in
                                     Button { play(p) } label: {
                                         HStack {
                                             Text(p.start.formatted(date: .omitted, time: .shortened))
@@ -120,10 +125,12 @@ struct CatchupSheet: View {
     }
 
     private func play(_ p: CatchupProgramme) {
-        let item = PlayItem(id: "catchup-\(channel.id)-\(Int(p.start.timeIntervalSince1970))", title: p.title,
-                            subtitle: "\(channel.name) · \(p.start.formatted(date: .abbreviated, time: .shortened))",
-                            artwork: channel.logo, type: .movie, progressKey: "catchup-\(channel.id)-\(Int(p.start.timeIntervalSince1970))") {
-            (p.url, nil)
+        let url = p.url
+        let key = "catchup-\(channel.id)-\(Int(p.start.timeIntervalSince1970))"
+        let sub = "\(channel.name) · \(p.start.formatted(date: .abbreviated, time: .shortened))"
+        let item = PlayItem(id: key, title: p.title, subtitle: sub, artwork: channel.logo, type: .movie, progressKey: key) {
+            let r: (URL, URL?) = (url, nil)
+            return r
         }
         beforePlay()
         dismiss()
