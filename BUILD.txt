@@ -1,0 +1,2 @@
+Onyx TV 1.3.0 rebuild requested Dec 23, 2026.
+A good Lumen.ipa is about 18 MB; a 516-byte file means the compile failed.
